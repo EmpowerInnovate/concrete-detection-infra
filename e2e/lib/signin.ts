@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
-import { AUTH_FILE, AZ_AUTH_FILE, DO_AUTH_FILE, GITHUB_AUTH_FILE } from './paths';
+import { AUTH_FILE, AWS_AUTH_FILE, AZ_AUTH_FILE, DO_AUTH_FILE, GITHUB_AUTH_FILE } from './paths';
 
 /**
  * Manual sign-in. Google and GitHub block scripted logins (CAPTCHA, 2FA, "browser not secure"),
@@ -153,5 +153,34 @@ export async function waitForAzureSignIn(page: Page): Promise<boolean> {
   await page.waitForLoadState('domcontentloaded');
   console.log('Azure: signed in.');
   await saveSession(page, AZ_AUTH_FILE);
+  return true;
+}
+
+// ---------------------------------------------------------------- AWS Console
+
+/** Signed in when a console page is shown (not signin.aws.amazon.com / an SSO portal). */
+export const onAwsConsole = (page: Page) => new URL(page.url()).hostname.endsWith('console.aws.amazon.com');
+
+/**
+ * Call after navigating to a console URL. If AWS sent you to its sign-in page, wait for you to sign
+ * in by hand, then save the session. Returns true if a sign-in happened.
+ */
+export async function waitForAwsSignIn(page: Page): Promise<boolean> {
+  await page.waitForTimeout(3_000); // the console redirects to signin.aws.amazon.com client-side too
+  if (onAwsConsole(page)) return false;
+
+  if (headless()) {
+    throw new Error('AWS session expired or missing. Run `npm run aws:auth` in e2e/ (or run with HEADLESS=false) and sign in.');
+  }
+  await page.bringToFront();
+  announce([
+    'ACTION NEEDED: sign in to the AWS Console',
+    'Sign in in the Chrome window as an administrator (root user or an IAM user that can manage IAM).',
+    'The run continues by itself once the console opens. Waiting up to 10 minutes...',
+  ]);
+  await page.waitForURL((u) => u.hostname.endsWith('console.aws.amazon.com'), { timeout: SIGN_IN_WAIT_MS, waitUntil: 'commit' });
+  await page.waitForLoadState('domcontentloaded');
+  console.log('AWS: signed in.');
+  await saveSession(page, AWS_AUTH_FILE);
   return true;
 }

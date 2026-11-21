@@ -50,10 +50,44 @@ export class GitHubActions {
       if (await byRole.count()) return byRole.first();
       const byLabel = panel.getByLabel(label);
       if (await byLabel.count()) return byLabel.first();
+      // Fallback: the element whose text is the description, then the first field after it
+      // (GitHub doesn't always link the label to its field).
+      const tag = `e2e-${input}`;
+      const found = await panel.evaluate((root, [desc, tagValue]) => {
+        const norm = (t: string) => t.replace(/\*/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+        const want = norm(desc);
+        const labels = [...root.querySelectorAll('label, legend, span, p, div')].filter(
+          (e) => norm(e.textContent ?? '') === want && !e.querySelector('input, textarea, select'),
+        );
+        const fields = [...root.querySelectorAll('input:not([type=hidden]), textarea, select, button[aria-haspopup]')];
+        for (const l of labels) {
+          const byFor = (l as HTMLLabelElement).htmlFor && root.ownerDocument.getElementById((l as HTMLLabelElement).htmlFor);
+          const f = byFor || fields.find((x) => l.compareDocumentPosition(x) & Node.DOCUMENT_POSITION_FOLLOWING);
+          if (f) {
+            f.setAttribute('data-e2e-input', tagValue);
+            return true;
+          }
+        }
+        return false;
+      }, [def.description, tag] as const);
+      if (found) return panel.locator(`[data-e2e-input="${tag}"]`).first();
     }
     throw new Error(`Workflow input "${input}" not found in the "Run workflow" form. Update lib/github.ts.`);
   }
 
+
+  /** True if the form field already shows `value`. */
+  private async hasValue(panel: Locator, input: string, def: WorkflowInput, value: string): Promise<boolean> {
+    try {
+      const field = await this.field(panel, input, def);
+      const kind = await field.evaluate((el) => `${el.tagName.toLowerCase()}:${(el as HTMLInputElement).type ?? ''}`);
+      if (kind === 'input:checkbox') return (await field.isChecked()) === (value === 'true');
+      if (kind.startsWith('button')) return (await field.innerText()).includes(value);
+      return (await field.inputValue()) === value;
+    } catch {
+      return false;
+    }
+  }
 
   private async setField(panel: Locator, input: string, def: WorkflowInput, value: string) {
     const field = await this.field(panel, input, def);
@@ -184,13 +218,23 @@ export class GitHubActions {
   ): Promise<string> {
     const filled: string[] = [];
     const formOpen = await panel.isVisible().catch(() => false);
-    for (const [input, value] of Object.entries(formOpen ? inputs : {})) {
-      try {
-        await this.setField(panel, input, defs[input], value);
-        filled.push(input);
-      } catch {
-        // Not found or not fillable - you enter it yourself.
+    const problems: Record<string, string> = {};
+    // Two passes: the form can still be rendering (or re-render) while the first pass types.
+    for (let pass = 1; pass <= 2 && formOpen; pass++) {
+      if (pass === 2) await this.page.waitForTimeout(1_500);
+      for (const [input, value] of Object.entries(inputs)) {
+        if (pass === 2 && (await this.hasValue(panel, input, defs[input], value))) continue;
+        try {
+          await this.setField(panel, input, defs[input], value);
+          delete problems[input];
+        } catch (e) {
+          problems[input] = (e as Error).message.split('\n')[0]; // you enter it yourself
+        }
       }
+    }
+    for (const input of Object.keys(inputs)) {
+      if (await this.hasValue(panel, input, defs[input], inputs[input])) filled.push(input);
+      else console.log(`  not pre-filled: ${input}${problems[input] ? ` (${problems[input]})` : ''}`);
     }
     const secret = secretInputs.map((i) => inputs[i]).find(Boolean);
     const inClipboard = secret ? this.copyToClipboard(secret) : false;

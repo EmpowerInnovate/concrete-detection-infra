@@ -37,7 +37,8 @@ export const doOnly = process.env.DO_ONLY === '1';
 /** Azure-only runs (npm run az:*) don't need any GCP settings either. */
 export const azOnly = process.env.AZ_ONLY === '1';
 /** True for runs that never touch GCP (no GCP_PROJECT_ID, no Google sign-in). */
-export const gcpNotNeeded = doOnly || azOnly;
+export const awsOnly = process.env.AWS_ONLY === '1';
+export const gcpNotNeeded = doOnly || azOnly || awsOnly;
 const projectId = gcpNotNeeded ? process.env.GCP_PROJECT_ID?.trim() || 'not-used' : required('GCP_PROJECT_ID');
 // SA IDs must be 6-30 chars: lowercase letters, digits and hyphens, starting with a letter.
 const explicitSaId = process.env.SA_ID?.trim();
@@ -91,7 +92,7 @@ const backendBucket = process.env.GCP_BACKEND_BUCKET?.trim() || 'crack-detection
 
 export const githubCfg = {
   /** GitHub sign-in is only needed when a pipeline runs. */
-  needed: process.env.CLUSTER === '1' || process.env.APP_SA === '1' || process.env.DO_CLUSTER === '1' || process.env.AZ_CLUSTER === '1',
+  needed: process.env.CLUSTER === '1' || process.env.APP_SA === '1' || process.env.DO_CLUSTER === '1' || process.env.AZ_CLUSTER === '1' || process.env.AWS_CLUSTER === '1',
   repo: process.env.GITHUB_REPO?.trim() || 'EmpowerInnovate/concrete-detection-infra',
   /**
    * manual (default): the test opens the "Run workflow" form, pre-fills it, and waits for YOU to
@@ -223,4 +224,30 @@ export const azCfg = {
   timeoutMs: Number(process.env.CLUSTER_TIMEOUT_MIN || 45) * 60_000,
   /** How long to wait for you if the Portal needs a hand (minutes). */
   manualWaitMs: Number(process.env.AZ_MANUAL_WAIT_MIN || 10) * 60_000,
+};
+
+// ---------------------------------------------------------------- AWS (EKS)
+
+export const awsCfg = {
+  /** Console sign-in is only needed when something has to be created. */
+  needed: process.env.AWS === '1',
+  /** Set by npm run aws:all / aws:cluster / aws:cluster:destroy. */
+  clusterEnabled: process.env.AWS_CLUSTER === '1',
+  action: process.env.CLUSTER_ACTION?.trim() || 'apply',
+  /** Deployer IAM user (same default as aws-iam-user/variables.tf). Created only if missing. */
+  userName: process.env.AWS_IAM_USER?.trim() || 'crack-detection-eks-deployer',
+  /** Policies the deployer needs (aws-iam-user/main.tf). */
+  policies: ['PowerUserAccess', 'IAMFullAccess'],
+  clusterName: process.env.AWS_CLUSTER_NAME?.trim() || 'crack-detection-cluster',
+  region: process.env.AWS_REGION?.trim() || 'us-east-1',
+  /** Terraform state bucket (globally unique). Empty = crack-detection-tfstate-<account id>, like
+   *  aws-iam-user/bootstrap-aws.sh. The pipeline creates the bucket and the lock table if missing. */
+  stateBucket: process.env.AWS_STATE_BUCKET?.trim() || '',
+  /** Always create a new access key, even if the saved one still works. */
+  newKey: flag('AWS_NEW_KEY', false),
+  credentialsFile: path.join(__dirname, '..', 'output', 'aws-credentials.json'),
+  waitForRun: flag('WAIT_FOR_CLUSTER', true),
+  timeoutMs: Number(process.env.CLUSTER_TIMEOUT_MIN || 45) * 60_000,
+  /** How long to wait for you if the console needs a hand (minutes). */
+  manualWaitMs: Number(process.env.AWS_MANUAL_WAIT_MIN || 10) * 60_000,
 };

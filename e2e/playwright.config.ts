@@ -2,7 +2,7 @@ import { defineConfig } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
 import dotenv from 'dotenv';
-import { AUTH_FILE, AZ_AUTH_FILE, DO_AUTH_FILE, GITHUB_AUTH_FILE } from './lib/paths';
+import { AUTH_FILE, AWS_AUTH_FILE, AZ_AUTH_FILE, DO_AUTH_FILE, GITHUB_AUTH_FILE } from './lib/paths';
 
 dotenv.config({ path: path.join(__dirname, '.env') });
 
@@ -16,6 +16,7 @@ const fullFlow = process.env.FULL_FLOW === '1';
 const appSa = process.env.APP_SA === '1';
 const doFullFlow = process.env.DO_FULL_FLOW === '1';
 const azFullFlow = process.env.AZ_FULL_FLOW === '1';
+const awsFullFlow = process.env.AWS_FULL_FLOW === '1';
 
 export default defineConfig({
   testDir: './tests',
@@ -109,6 +110,21 @@ export default defineConfig({
       name: 'az-cluster',
       testMatch: /az-cluster-pipeline\.spec\.ts/,
       dependencies: azFullFlow ? ['az-portal'] : ['setup'],
+      use: { storageState: GITHUB_AUTH_FILE },
+    },
+    {
+      // AWS: deployer IAM user + its policies + access key (reused while they work, else made in the console).
+      name: 'aws-console',
+      testMatch: /aws-credentials\.spec\.ts/,
+      dependencies: ['setup'],
+      use: { storageState: fs.existsSync(AWS_AUTH_FILE) ? AWS_AUTH_FILE : undefined, trace: 'off', video: 'off' },
+    },
+    {
+      // EKS cluster pipeline (AWS_CLUSTER=1). `npm run aws:all` gets the credentials first;
+      // `npm run aws:cluster` reuses the ones already in output/aws-credentials.json.
+      name: 'aws-cluster',
+      testMatch: /aws-cluster-pipeline\.spec\.ts/,
+      dependencies: awsFullFlow ? ['aws-console'] : ['setup'],
       use: { storageState: GITHUB_AUTH_FILE },
     },
   ],

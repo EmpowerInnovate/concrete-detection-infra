@@ -11,3 +11,6 @@ export const DO_AUTH_FILE = path.join(__dirname, '..', '.auth', 'do-user.json');
 
 /** Saved Azure Portal session (cookies + local storage). Gitignored - never commit it. */
 export const AZ_AUTH_FILE = path.join(__dirname, '..', '.auth', 'azure-user.json');
+
+/** Saved AWS Console session (cookies + local storage). Gitignored - never commit it. */
+export const AWS_AUTH_FILE = path.join(__dirname, '..', '.auth', 'aws-user.json');
