@@ -62,10 +62,11 @@ export default defineConfig({
       use: { storageState: AUTH_FILE },
     },
     {
-      // Optional (APP_SA=1): "Setup GCP Service Account" pipeline, then the app account's key.
+      // Level 2 (APP_SA=1, npm run all): "Setup GCP Service Account" creates the target account + roles, then its key.
       name: 'app-sa',
       testMatch: /app-service-account\.spec\.ts/,
-      dependencies: fullFlow ? ['gcp-console'] : ['setup'],
+      // The main admin account (Level 1) is a separate step: npm run main-sa. This uses its saved key.
+      dependencies: ['setup'],
       use: { storageState: GITHUB_AUTH_FILE },
     },
     {

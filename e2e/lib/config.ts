@@ -31,6 +31,17 @@ export const REQUIRED_ROLES = [
   { name: 'Service Account Key Admin', id: 'roles/iam.serviceAccountKeyAdmin' },
 ] as const;
 
+/**
+ * Roles of the target deployment service account (service_account_architecture_diagram.md, Level 2).
+ * The "Setup GCP Service Account" pipeline binds them (gcp-service-account/main.tf); the test checks them.
+ */
+export const TARGET_ROLES = [
+  { name: 'Compute Engine Service Agent', id: 'roles/compute.serviceAgent' },
+  { name: 'Container Registry Service Agent', id: 'roles/containerregistry.ServiceAgent' },
+  { name: 'Kubernetes Engine Service Agent', id: 'roles/container.serviceAgent' },
+  { name: 'Storage Admin', id: 'roles/storage.admin' },
+] as const;
+
 const runId = process.env.E2E_RUN_ID ?? Date.now().toString(36);
 /** DigitalOcean-only runs (npm run do:*) don't need any GCP settings. */
 export const doOnly = process.env.DO_ONLY === '1';
@@ -106,9 +117,10 @@ export const githubCfg = {
 };
 
 /**
- * Optional middle step from the README (Phase 1): run "Setup GCP Service Account"
- * (setup-gcp-service-account.yaml) with the admin key; it creates the app service account
- * (e.g. crack-detection-1). The test then downloads a key for that account.
+ * Level 2 of service_account_architecture_diagram.md: "Setup GCP Service Account"
+ * (setup-gcp-service-account.yaml) runs with the main admin key and creates the target deployment
+ * service account (e.g. crack-detection-1) with TARGET_ROLES. The test then downloads its key, and the
+ * cluster pipeline uses that key (not the admin one).
  */
 export const appSaCfg = {
   enabled: process.env.APP_SA === '1',
@@ -132,10 +144,10 @@ export const clusterCfg = {
   zone: process.env.GCP_CLUSTER_ZONE?.trim() || 'us-central1-a',
   /**
    * Whose key the pipeline gets:
-   *   admin - the account from SA_ID (default)
-   *   app   - the account created by "Setup GCP Service Account" (APP_SA_NAME)
+   *   app   - the target deployment account created by "Setup GCP Service Account" (APP_SA_NAME), default
+   *   admin - the main admin account from SA_ID (npm run all:admin)
    */
-  keyFrom: (process.env.PIPELINE_SA?.trim().toLowerCase() || (process.env.APP_SA === '1' ? 'app' : 'admin')) as
+  keyFrom: (process.env.PIPELINE_SA?.trim().toLowerCase() || 'app') as
     | 'admin'
     | 'app',
   /** Wait for the run to finish and fail the test unless it succeeds. */

@@ -1,6 +1,6 @@
 import { test, expect, type Browser } from '@playwright/test';
 import fs from 'node:fs';
-import { appSaCfg, cfg, choiceInputs, emailOf, githubCfg, keyFiles } from '../lib/config';
+import { appSaCfg, cfg, choiceInputs, emailOf, githubCfg, keyFiles, TARGET_ROLES } from '../lib/config';
 import { GcpConsole } from '../lib/gcp-console';
 import * as gcloud from '../lib/gcloud';
 import { GitHubActions } from '../lib/github';
@@ -8,16 +8,19 @@ import { createOrReuseJsonKey } from '../lib/keys';
 import { AUTH_FILE } from '../lib/paths';
 
 /**
- * Optional (APP_SA=1, `npm run all:app` / `npm run app-sa`). The documented Phase 1 middle step:
- *   1. Actions → "Setup GCP Service Account" with the admin key from gcp-service-account.spec.ts.
- *      Terraform enables the APIs and creates the app account (APP_SA_NAME, e.g. crack-detection-1).
- *      Skipped when that account already exists (FORCE_APP_SA_PIPELINE=true runs it anyway).
+ * Level 2 of service_account_architecture_diagram.md (APP_SA=1: `npm run all`, `npm run app-sa`):
+ *   1. Actions → "Setup GCP Service Account" with the main admin key from gcp-service-account.spec.ts.
+ *      Terraform enables the APIs, creates the target deployment account (APP_SA_NAME, e.g.
+ *      crack-detection-1) and binds its roles: Compute Engine Service Agent, Container Registry Service
+ *      Agent, Kubernetes Engine Service Agent, Storage Admin.
+ *      Skipped when the account already exists WITH all four roles (FORCE_APP_SA_PIPELINE=true runs it
+ *      anyway); if a role is missing the pipeline runs again (Terraform only adds what's missing).
  *   2. GCP Console: reuse a still-active key you have, or create a new JSON key, and encode it as
- *      single-line base64, the same as step 3 of ConcreteDetectionFromScratch.md.
- * The cluster pipeline then gets the app account's key instead of the admin one.
+ *      single-line base64.
+ * The cluster pipeline (Level 3) then authenticates with this target account's key.
  */
 
-test.skip(!appSaCfg.enabled, 'App service account step runs only with APP_SA=1 (npm run all:app / npm run app-sa)');
+test.skip(!appSaCfg.enabled, 'Target service account step runs only with APP_SA=1 (npm run all / npm run app-sa)');
 test.describe.configure({ mode: 'serial' });
 
 const appEmail = emailOf(appSaCfg.name);
@@ -32,27 +35,40 @@ async function withConsole<T>(browser: Browser, fn: (gcp: GcpConsole) => Promise
   }
 }
 
+const targetRoleNames = TARGET_ROLES.map((r) => r.name);
+/** Target roles the account is missing, read on the IAM page (or with gcloud when it can see the project). */
+const missingTargetRoles = (browser: Browser): Promise<string[]> =>
+  gcloud.gcloudAvailable()
+    ? Promise.resolve(TARGET_ROLES.filter((r) => !gcloud.projectRolesOf(appEmail).includes(r.id)).map((r) => r.name))
+    : withConsole(browser, (gcp) => gcp.missingRoles(appEmail, targetRoleNames));
+
 const appSaExists = (browser: Browser) =>
   gcloud.gcloudAvailable()
     ? Promise.resolve(gcloud.serviceAccountExists(appEmail))
     : withConsole(browser, (gcp) => gcp.serviceAccountListed(appEmail));
 
-test(`app service account "${appSaCfg.name}" exists (created by the Setup GCP Service Account pipeline if missing)`, async ({
+test(`target service account "${appSaCfg.name}" exists with its 4 roles (Setup GCP Service Account pipeline if not)`, async ({
   page,
   browser,
 }) => {
   test.setTimeout(appSaCfg.timeoutMs + githubCfg.manualWaitMs + 10 * 60_000);
 
   const exists = await test.step(`Check whether ${appEmail} already exists`, () => appSaExists(browser));
-  if (exists && !appSaCfg.forcePipeline) {
-    console.log(`${appEmail} already exists - using it, not running ${appSaCfg.workflowFile}.`);
+  const missingBefore = exists ? await test.step(`${appEmail}: roles on the IAM page`, () => missingTargetRoles(browser)) : [];
+  if (exists && !missingBefore.length && !appSaCfg.forcePipeline) {
+    console.log(`${appEmail} already exists with ${targetRoleNames.join(', ')} - using it, not running ${appSaCfg.workflowFile}.`);
     return;
   }
+  console.log(
+    !exists ? `${appEmail} not found - ${appSaCfg.workflowFile} creates it with its roles.`
+      : missingBefore.length ? `${appEmail} is missing ${missingBefore.join(', ')} - running ${appSaCfg.workflowFile} again to bind them.`
+      : `FORCE_APP_SA_PIPELINE=true - running ${appSaCfg.workflowFile}.`,
+  );
 
   const admin = keyFiles(cfg.saId);
   if (!cfg.isRealAccount) throw new Error('Set SA_ID in .env to the admin service account whose key the pipeline uses.');
   if (!fs.existsSync(admin.b64)) {
-    throw new Error(`${admin.b64} not found. Create the admin key first: npm run all:app (or npm run sa).`);
+    throw new Error(`${admin.b64} not found. Create the main admin service account and its key first: npm run main-sa (with SA_ID set in .env).`);
   }
   const adminKeyB64 = fs.readFileSync(admin.b64, 'utf8').trim();
 
@@ -84,6 +100,20 @@ test(`app service account "${appSaCfg.name}" exists (created by the Setup GCP Se
 
   await test.step(`${appEmail} now exists`, async () => {
     await expect.poll(() => appSaExists(browser), { timeout: 120_000, intervals: [10_000] }).toBe(true);
+  });
+
+  await test.step(`${appEmail} has ${targetRoleNames.join(', ')}`, async () => {
+    // IAM changes can take a minute or two to show on the IAM page.
+    let missing: string[] = [];
+    try {
+      await expect.poll(async () => (missing = await missingTargetRoles(browser)), { timeout: 300_000, intervals: [20_000] }).toEqual([]);
+    } catch {
+      // The pipeline succeeded but a role is still not shown: grant it on the IAM page as a fallback.
+      console.log(`${appEmail} is still missing ${missing.join(', ')} - granting on the IAM page.`);
+      await withConsole(browser, (gcp) => gcp.grantRoles(appEmail, missing));
+      await expect.poll(async () => (missing = await missingTargetRoles(browser)), { timeout: 300_000, intervals: [20_000] }).toEqual([]);
+    }
+    console.log(`${appEmail} has all target roles: ${targetRoleNames.join(', ')}.`);
   });
 });
 

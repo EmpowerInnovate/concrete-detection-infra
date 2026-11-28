@@ -12,7 +12,7 @@ import { GitHubActions } from '../lib/github';
  * Then follows the run until the GKE cluster is created (or destroyed with CLUSTER_ACTION=destroy).
  * Only creates the cluster - deploying the app is a separate step.
  *
- * Runs only with CLUSTER=1 (npm run all / npm run all:app / npm run cluster).
+ * Runs only with CLUSTER=1 (npm run all / npm run all:admin / npm run cluster).
  */
 
 test.skip(!clusterCfg.enabled, 'Cluster pipeline runs only with CLUSTER=1 (npm run all / npm run cluster)');
@@ -29,7 +29,7 @@ test(`${clusterCfg.action} GKE cluster "${clusterCfg.clusterName}" with the depl
   if (!fs.existsSync(b64File)) {
     throw new Error(
       `${b64File} not found. Create the key first: ` +
-        (clusterCfg.keyFrom === 'app' ? 'npm run all:app (or npm run app-sa).' : 'npm run all (or npm test with SA_ID set).'),
+        (clusterCfg.keyFrom === 'app' ? 'npm run all (or npm run app-sa).' : 'npm run main-sa (with SA_ID set).'),
     );
   }
   const keyBase64 = fs.readFileSync(b64File, 'utf8').trim();
