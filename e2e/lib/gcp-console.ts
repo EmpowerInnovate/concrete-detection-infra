@@ -376,6 +376,15 @@ export class GcpConsole {
   }
 
   /** Row in the Keys table for a key ID. */
+  /** Reload the service account page and show the Keys tab again (the table doesn't refresh by itself). */
+  async reloadKeysTab(): Promise<void> {
+    await this.page.reload({ waitUntil: 'commit' });
+    const keysTab = this.page.getByRole('tab', { name: 'Keys', exact: true });
+    await expect(keysTab).toBeVisible({ timeout: PAGE_LOAD });
+    await keysTab.click();
+    await expect(this.page.getByRole('button', { name: 'Add key' })).toBeVisible({ timeout: PAGE_LOAD });
+  }
+
   keyRow(keyId: string): Locator {
     return this.tableRows.filter({ hasText: keyId });
   }

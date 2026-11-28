@@ -55,7 +55,11 @@ export async function createOrReuseJsonKey(gcp: GcpConsole, accountId: string, e
 
   const isActive = async (keyId: string) => {
     const row = gcp.keyRow(keyId).first();
-    if (!(await row.isVisible({ timeout: 10_000 }).catch(() => false))) return false;
+    if (!(await row.isVisible({ timeout: 10_000 }).catch(() => false))) {
+      // The Keys table can be stale or still loading: look once more after a reload.
+      await gcp.reloadKeysTab();
+      if (!(await row.isVisible({ timeout: 20_000 }).catch(() => false))) return false;
+    }
     if (!/active/i.test(await row.innerText().catch(() => ''))) return false;
     return !gcloud.gcloudAvailable() || gcloud.userManagedKeyIds(email).includes(keyId);
   };
@@ -110,9 +114,19 @@ export async function createOrReuseJsonKey(gcp: GcpConsole, accountId: string, e
   });
 
   await test.step('Key appears in the Keys table as active', async () => {
+    // A new key (above all on a new account) can take a while to be listed, and the table only
+    // refreshes on reload - so reload until it shows up.
     const row = gcp.keyRow(key.private_key_id).first();
-    await expect(row).toBeVisible();
-    await expect(row).toContainText(/active/i);
+    let reloads = 0;
+    await expect(async () => {
+      if (!(await row.isVisible({ timeout: 10_000 }).catch(() => false))) {
+        reloads++;
+        await gcp.reloadKeysTab();
+      }
+      await expect(row).toBeVisible({ timeout: 15_000 });
+      await expect(row).toContainText(/active/i);
+    }).toPass({ timeout: 4 * 60_000, intervals: [5_000, 10_000, 15_000] });
+    if (reloads) console.log(`  Key ${key.private_key_id} listed after ${reloads} reload(s).`);
   });
 
   if (gcloud.gcloudAvailable()) {
