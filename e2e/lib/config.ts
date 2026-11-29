@@ -77,6 +77,13 @@ export const cfg = {
   outputDir: OUTPUT_DIR,
   /** Headed by default so you can see the browser and sign in when asked. */
   headless: flag('HEADLESS', false),
+  /** APIs that must be on before anything else works (enabled in the Console by npm run main-sa). */
+  requiredApis: (process.env.GCP_REQUIRED_APIS?.trim() || 'iam.googleapis.com,cloudresourcemanager.googleapis.com,serviceusage.googleapis.com')
+    .split(',').map((a) => a.trim()).filter(Boolean),
+  /** Create the Terraform state bucket (GCP_BACKEND_BUCKET) if it doesn't exist (npm run main-sa). */
+  createBackendBucket: flag('CREATE_BACKEND_BUCKET', true),
+  /** Location for a new state bucket: a region (us-central1) or multi-region (US). */
+  bucketLocation: process.env.GCP_BUCKET_LOCATION?.trim() || 'us-central1',
 };
 
 const CONSOLE = 'https://console.cloud.google.com';
@@ -87,6 +94,7 @@ export const urls = {
   serviceAccounts: () => `${CONSOLE}/iam-admin/serviceaccounts?${q()}`,
   createServiceAccount: () => `${CONSOLE}/iam-admin/serviceaccounts/create?${q()}`,
   iam: () => `${CONSOLE}/iam-admin/iam?${q()}`,
+  apiLibrary: (api: string) => `${CONSOLE}/apis/library/${api}?${q()}`,
 };
 
 /** Key files for a service account: the downloaded JSON and its single-line base64 copy. */

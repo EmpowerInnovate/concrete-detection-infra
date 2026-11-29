@@ -385,6 +385,30 @@ export class GcpConsole {
     await expect(this.page.getByRole('button', { name: 'Add key' })).toBeVisible({ timeout: PAGE_LOAD });
   }
 
+  /**
+   * APIs & Services -> Library -> <api>: clicks "Enable" if the API is off. Returns true once the page
+   * shows it as enabled ("Manage" / "API Enabled"). Best effort; if the page looks different the
+   * caller asks you to do it by hand.
+   */
+  async ensureApiEnabled(api: string, timeoutMs = PAGE_LOAD): Promise<'already' | 'enabled' | 'unknown'> {
+    await this.goto(urls.apiLibrary(api));
+    const enabled = this.page.getByRole('button', { name: /^manage$/i }).or(this.page.getByText(/^\s*api enabled\s*$/i)).first();
+    const enable = this.page.getByRole('button', { name: /^enable$/i }).first();
+    const deadline = Date.now() + timeoutMs;
+    let clicked = false;
+    while (Date.now() < deadline) {
+      if (await enabled.isVisible().catch(() => false)) return clicked ? 'enabled' : 'already';
+      // After "Enable" the Console moves to the API's overview page, which has "Disable API".
+      if (clicked && /\/apis\/api\//.test(this.page.url())) return 'enabled';
+      if (!clicked && (await enable.isVisible().catch(() => false))) {
+        await enable.click().catch(() => {});
+        clicked = true;
+      }
+      await this.page.waitForTimeout(2_000);
+    }
+    return 'unknown';
+  }
+
   keyRow(keyId: string): Locator {
     return this.tableRows.filter({ hasText: keyId });
   }

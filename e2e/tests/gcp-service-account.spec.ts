@@ -1,9 +1,11 @@
 import { test, expect } from '@playwright/test';
 import fs from 'node:fs';
-import { cfg, keyFiles, REQUIRED_ROLES } from '../lib/config';
+import { cfg, githubCfg, keyFiles, REQUIRED_ROLES } from '../lib/config';
 import { GcpConsole } from '../lib/gcp-console';
 import * as gcloud from '../lib/gcloud';
+import { accessToken, bucketStatus, createBucket } from '../lib/gcs';
 import { createOrReuseJsonKey } from '../lib/keys';
+import { announce } from '../lib/signin';
 
 /**
  * Automates the manual prerequisites in ConcreteDetectionFromScratch.md:
@@ -21,6 +23,27 @@ const files = keyFiles(cfg.saId);
 
 /** Set once this run has created the account; cleanup only ever deletes such an account. */
 let createdThisRun = false;
+
+test(`0. required APIs are enabled (${cfg.requiredApis.join(', ')})`, async ({ page }) => {
+  // A brand-new project has the IAM API off: creating a service account needs it, and the
+  // Setup pipeline's Terraform needs Cloud Resource Manager and Service Usage.
+  const gcp = new GcpConsole(page);
+  for (const api of cfg.requiredApis) {
+    await test.step(`APIs & Services -> ${api}`, async () => {
+      let state = await gcp.ensureApiEnabled(api);
+      if (state === 'unknown') {
+        announce([
+          `ACTION NEEDED: enable ${api} in the Chrome window`,
+          `APIs & Services -> Library -> search "${api}" -> Enable (project ${cfg.projectId}).`,
+          'The test continues by itself once it shows "API Enabled" / "Manage".',
+        ]);
+        state = await gcp.ensureApiEnabled(api, 10 * 60_000);
+      }
+      expect(state, `${api} is enabled`).not.toBe('unknown');
+      console.log(`  ${api}: ${state === 'already' ? 'already enabled' : 'enabled now'}.`);
+    });
+  }
+});
 
 test.describe('Create service account form validation', () => {
   test('rejects an invalid service account ID', async ({ page }) => {
@@ -149,6 +172,25 @@ test.describe(`GCP service account "${cfg.saId}" in project "${cfg.projectId}"`,
 
   test('2. creates and downloads a JSON key, and encodes it as single-line base64', async ({ page }) => {
     await createOrReuseJsonKey(new GcpConsole(page), cfg.saId, cfg.saEmail, cfg.saKeyFile);
+  });
+
+  test(`3. Terraform state bucket "${githubCfg.backendBucket}" exists (created if missing)`, async () => {
+    const bucket = githubCfg.backendBucket;
+    // Signed in as the main admin account with its new key (Owner on the project).
+    const token = await accessToken(files.json);
+    const status = await bucketStatus(token, bucket);
+    if (status === 'ours') return console.log(`gs://${bucket} exists - the pipelines use it.`);
+    if (status === 'taken') {
+      throw new Error(`gs://${bucket} belongs to another project (bucket names are global). Set GCP_BACKEND_BUCKET in .env to a unique name.`);
+    }
+    if (!cfg.createBackendBucket || !cfg.isRealAccount) {
+      throw new Error(`gs://${bucket} doesn't exist. Create it, or run with SA_ID set and CREATE_BACKEND_BUCKET=true.`);
+    }
+    await test.step(`Create gs://${bucket} in ${cfg.bucketLocation} (versioning on, public access blocked)`, async () => {
+      await createBucket(token, cfg.projectId, bucket, cfg.bucketLocation);
+      await expect.poll(() => bucketStatus(token, bucket), { timeout: 60_000, intervals: [5_000] }).toBe('ours');
+    });
+    console.log(`Created gs://${bucket} in project ${cfg.projectId}.`);
   });
 
   test.afterAll(async ({ browser }) => {

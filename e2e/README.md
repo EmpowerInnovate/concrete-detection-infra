@@ -45,7 +45,7 @@ Key points:
 | Node.js 18+ and npm | everything | `node --version` |
 | Google Chrome | everything | Google rejects Playwright's own Chromium. Install with `npx playwright install chrome` if needed. |
 | GitHub account with **write** access to `EmpowerInnovate/concrete-detection-infra` | starting the pipeline | Read-only accounts don't see **Run workflow**. Use PIYUSH9090. |
-| GCP project with billing, and the Terraform state bucket (`GCP_BACKEND_BUCKET`) | GCP | A Google account with **Owner** on the project |
+| GCP project with billing (the state bucket and the IAM API are set up by `npm run main-sa`) | GCP | A Google account with **Owner** on the project |
 | DigitalOcean account (team) | DigitalOcean | The pipeline creates or finds the Spaces bucket for Terraform state itself |
 | `xclip` (optional) | convenience | Puts the key on your clipboard at the GitHub step: `sudo apt install xclip` |
 | `gcloud` (optional) | extra GCP checks | Used only if it's signed in to an account that can access the project |
@@ -255,9 +255,11 @@ The flow follows [`service_account_architecture_diagram.md`](../service_account_
 | # | Test | What happens |
 | --- | --- | --- |
 | 1 | `auth.setup.ts` | Checks the Google session, and asks you to sign in if needed |
-| 2 | `gcp-service-account.spec.ts` › form validation | Types an invalid ID in **Create service account** and checks that the Console rejects it |
-| 3 | `gcp-service-account.spec.ts` › 1 | **Service account `SA_ID`:** creates it if missing; an existing one is **reused, never created again, never deleted**. Then checks the 5 roles on the IAM page and **grants any that are missing** (IAM → Grant access). |
-| 4 | `gcp-service-account.spec.ts` › 2 | **JSON key:** reuses a key you still have if it's active in the Console (`SA_KEY_FILE`, or `output/<SA_ID>-key.json`). Otherwise it creates and downloads a new one. Writes `output/<SA_ID>-key.json.b64`, identical to `base64 -w 0`. |
+| 2 | `gcp-service-account.spec.ts` › 0 | **APIs:** opens **APIs & Services → Library** for each API in `GCP_REQUIRED_APIS` (IAM, Cloud Resource Manager, Service Usage) and clicks **Enable** if it's off. A brand-new project needs this before a service account can be created. |
+| 3 | `gcp-service-account.spec.ts` › form validation | Types an invalid ID in **Create service account** and checks that the Console rejects it |
+| 4 | `gcp-service-account.spec.ts` › 1 | **Service account `SA_ID`:** creates it if missing; an existing one is **reused, never created again, never deleted**. Then checks the 5 roles on the IAM page and **grants any that are missing** (IAM → Grant access). |
+| 5 | `gcp-service-account.spec.ts` › 2 | **JSON key:** reuses a key you still have if it's active in the Console (`SA_KEY_FILE`, or `output/<SA_ID>-key.json`). Otherwise it creates and downloads a new one. Writes `output/<SA_ID>-key.json.b64`, identical to `base64 -w 0`. |
+| 6 | `gcp-service-account.spec.ts` › 3 | **Terraform state bucket** (`GCP_BACKEND_BUCKET`): signed in as the main admin account with its new key, checks the bucket. If it doesn't exist it creates it in `GCP_BUCKET_LOCATION` with versioning on and public access blocked. If the name belongs to another project, it stops and asks you to pick another name. |
 
 ### Step 2: `npm run all` (target account + cluster)
 
@@ -380,7 +382,10 @@ The command switches (`CLUSTER`, `CLUSTER_ACTION`, `APP_SA`, `FULL_FLOW`, `DO…
 | --- | --- | --- |
 | `CLUSTER_NAME` | `crack-detection-cluster` | GKE cluster name |
 | `GCP_CLUSTER_ZONE` | `us-central1-a` | Zone |
-| `GCP_BACKEND_BUCKET` | `crack-detection-terraform` | Terraform state bucket (must exist) |
+| `GCP_BACKEND_BUCKET` | `crack-detection-terraform` | Terraform state bucket (created by `npm run main-sa` if missing) |
+| `CREATE_BACKEND_BUCKET` | `true` | Let `npm run main-sa` create the state bucket if it doesn't exist |
+| `GCP_BUCKET_LOCATION` | `us-central1` | Location for a new state bucket (region, or `US` / `EU`) |
+| `GCP_REQUIRED_APIS` | `iam…, cloudresourcemanager…, serviceusage….googleapis.com` | APIs `npm run main-sa` enables first |
 | `GCP_ACCOUNT_NAME` | `empowerinnovate` | Account name shown in the pipeline log |
 
 ### DigitalOcean
