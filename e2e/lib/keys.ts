@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import { cfg, keyFiles } from './config';
 import type { GcpConsole } from './gcp-console';
 import * as gcloud from './gcloud';
+import { keyWorks } from './gcs';
 
 export type ServiceAccountKey = Record<string, string>;
 type KeySource = 'existing file' | 'earlier run' | 'new';
@@ -84,6 +85,7 @@ export async function createOrReuseJsonKey(gcp: GcpConsole, accountId: string, e
         : found.key.client_email !== email ? `belongs to ${found.key.client_email}`
         : !found.key.private_key_id ? 'has no private_key_id'
         : !(await isActive(found.key.private_key_id)) ? `its key ${found.key.private_key_id} is deleted or disabled in the Console`
+        : !(await keyWorks(file, 2)) ? `Google rejects its key ${found.key.private_key_id} (Invalid JWT Signature: deleted, disabled or expired)`
         : '';
       if (why) {
         console.warn(`Not reusing ${file}: it ${why}.`);
@@ -111,6 +113,11 @@ export async function createOrReuseJsonKey(gcp: GcpConsole, accountId: string, e
 
   await test.step('Key file is a valid service account key', async () => {
     expectValidKey(key, email);
+  });
+
+  await test.step('Google accepts the key (signs in with it, as the pipeline will)', async () => {
+    // A brand-new key can take a few seconds to work.
+    await expect.poll(() => keyWorks(files.json), { timeout: 90_000, intervals: [5_000, 10_000] }).toBe(true);
   });
 
   await test.step('Key appears in the Keys table as active', async () => {

@@ -59,7 +59,8 @@ test(`1. IAM user "${awsCfg.userName}" + PowerUserAccess + IAMFullAccess + acces
         console.log(`IAM user "${user}" not found - creating it with ${awsCfg.policies.join(' + ')}.`);
         await aws.createUser(user, awsCfg.policies);
         await aws.waitFor(
-          async () => ((await aws.userExists(user)) ? true : undefined),
+          // Checked in a background tab: the tab you work in is never reloaded.
+          async () => ((await aws.userExistsInBackground(user)) ? true : undefined),
           [
             `ACTION NEEDED: create the IAM user "${user}" in the AWS Console`,
             `IAM -> Users -> Create user: name "${user}" (no console access) -> Next -> Attach policies directly:`,

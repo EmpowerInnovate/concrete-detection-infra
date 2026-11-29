@@ -56,7 +56,11 @@ Key points:
 cd ~/ClaudeProjects/ConcreteDetectionInfraProject/concrete-detection-infra/e2e
 npm install
 npx playwright install chrome     # skip if Google Chrome is already installed
-cp .env.example .env              # then check the values, see section 11
+cp .env.example .env              # shared settings (GitHub, browser), see section 11
+cp .env.gcp.example .env.gcp      # one file per cloud you use - edit the values
+cp .env.do.example .env.do
+cp .env.azure.example .env.azure
+cp .env.aws.example .env.aws
 ```
 
 The minimum `.env` for GCP:
@@ -117,7 +121,7 @@ npm run do:all              # API token -> Spaces key -> pipeline (you click Run
 npm run do:cluster:destroy
 ```
 
-**Azure: create an AKS cluster** (set `AZ_SUBSCRIPTION_ID` in `.env` first)
+**Azure: create an AKS cluster** (set `AZ_SUBSCRIPTION_ID` in `.env.azure` first)
 ```bash
 npm run az:all              # app registration + secret -> roles -> pipeline (you click Run workflow)
 ```
@@ -145,7 +149,7 @@ To run the same flow for more than one account (another Google account, another 
 
 | | Without a profile | With `PROFILE=mahesh` |
 | --- | --- | --- |
-| Settings | `.env` | `.env.mahesh` |
+| Settings | `.env` + `.env.<cloud>` | `.env.mahesh` + `.env.mahesh.<cloud>` |
 | Cloud sign-ins (Google, DigitalOcean, Azure, AWS) | `.auth/` | `.auth/mahesh/` |
 | Keys and credentials | `output/` | `output/mahesh/` |
 | Report and failure screenshots | `playwright-report/`, `test-results/` | `playwright-report/mahesh/`, `test-results/mahesh/` |
@@ -153,13 +157,14 @@ To run the same flow for more than one account (another Google account, another 
 The GitHub session is shared, since every profile uses the same repository and pipeline.
 
 ```bash
-cp .env.example .env.mahesh        # then set GCP_PROJECT_ID, SA_ID, GCP_ACCOUNT_NAME, ... for that account
+cp .env.example .env.mahesh            # shared settings for that account
+cp .env.gcp.example .env.mahesh.gcp    # then set GCP_PROJECT_ID, SA_ID, GCP_ACCOUNT_NAME, ... for that account
 PROFILE=mahesh npm run main-sa     # sign in with that Google account when asked
 PROFILE=mahesh npm run all
 PROFILE=mahesh npm run cluster:destroy
 ```
 
-Every `npm run` command works with `PROFILE=...` in front, for all clouds (e.g. `PROFILE=client2 npm run aws:all`). Set `PROFILE` in the shell, not inside the `.env` file. `.env.<profile>` files are gitignored.
+Every `npm run` command works with `PROFILE=...` in front, for all clouds (e.g. `PROFILE=client2 npm run aws:all`). Set `PROFILE` in the shell, not inside a `.env` file. `.env.<profile>` and `.env.<profile>.<cloud>` files are gitignored.
 
 **Checking that it works for an account.** For each profile:
 
@@ -169,7 +174,7 @@ Every `npm run` command works with `PROFILE=...` in front, for all clouds (e.g. 
 4. Connect: `gcloud container clusters get-credentials <cluster> --zone <zone> --project <project>` then `kubectl get nodes`.
 5. `PROFILE=<p> npm run cluster:destroy` when you're done.
 
-If two profiles use the **same GCP project**, give them different `CLUSTER_NAME`s. If your local `gcloud` is signed in as an account that can't see a profile's project, the test just uses the Console; set `VERIFY_WITH_GCLOUD=false` in that `.env.<p>` to skip `gcloud` entirely.
+If two profiles use the **same GCP project**, give them different `CLUSTER_NAME`s. If your local `gcloud` is signed in as an account that can't see a profile's project, the test just uses the Console; set `VERIFY_WITH_GCLOUD=false` in that `.env.<p>.gcp` to skip `gcloud` entirely.
 
 ## 5. All npm commands
 
@@ -192,10 +197,11 @@ Run them from the `e2e/` folder.
 
 | Command | What it does | Starts a pipeline? |
 | --- | --- | --- |
-| `npm run do:all` | **Full DigitalOcean flow:** API token → Spaces access key → **Deploy Kubernetes Cluster** (`provider = digitalocean`, `action = apply`) → follows the run | yes |
-| `npm run do:credentials` | Only the API token and Spaces access key, reused if they still work | no |
+| `npm run do:all` | **Full DigitalOcean flow:** API token → Spaces access key → state bucket → **Deploy Kubernetes Cluster** (`provider = digitalocean`, `action = apply`) → follows the run | yes |
+| `npm run do:credentials` | Only the API token, Spaces access key and state bucket, reused if they still work/exist | no |
 | `npm run do:cluster` | Only the pipeline (`apply`), with the saved credentials | yes |
 | `npm run do:cluster:destroy` | Only the pipeline with `action = destroy`, which **deletes the DOKS cluster** | yes |
+| `npm run do:credentials:destroy` | **Deletes** the Spaces access key (ID + secret) and the API token. The state bucket is **kept**. | no |
 | `npm run do:auth` | Sign in to DigitalOcean again | no |
 
 ### Azure (AKS)
@@ -282,9 +288,19 @@ The flow follows [`service_account_architecture_diagram.md`](../service_account_
 | --- | --- | --- |
 | 1 | `do-credentials.spec.ts` › 1 | **API token** (`do_token`): the saved token is reused if the DigitalOcean API still accepts it. Otherwise it creates one in **API → Tokens → Generate New Token**, with full access and the `DO_TOKEN_EXPIRY` expiry. |
 | 2 | `do-credentials.spec.ts` › 2 | **Spaces access key** (`do_access_key`, `do_secret_key`): the saved key is reused if Spaces still accepts it (a signed S3 request). Otherwise it creates one in **Spaces Object Storage → Access Keys → Create Access Key**, with full access. |
-| 3 | `do-cluster-pipeline.spec.ts` | Opens **Deploy Kubernetes Cluster**, pre-fills `provider = digitalocean`, the cluster name, region, token and Spaces key, then **waits for you** to click **Run workflow**. Follows the run until it succeeds, then prints the `doctl` connect command. |
+| 3 | `do-credentials.spec.ts` › 3 | **Terraform state bucket** (Spaces): looks in every Spaces region for the bucket the pipeline uses (`terraform-crack-detection` or `terraform-crack-detection-*`). If there is none, it creates `terraform-crack-detection-<8 chars of your account ID>` in `DO_REGION` with the Spaces key, which is the same name the pipeline would pick. Then it checks the Spaces key can use that bucket. |
+| 4 | `do-cluster-pipeline.spec.ts` | Opens **Deploy Kubernetes Cluster**, pre-fills `provider = digitalocean`, the cluster name, region, token and Spaces key, then **waits for you** to click **Run workflow**. Follows the run until it succeeds, then prints the `doctl` connect command. |
 
 The credentials are saved in `output/do-credentials.json`. The control panel opens only when something has to be created, and only then are you asked to sign in to DigitalOcean.
+
+**Deleting the credentials:** `npm run do:credentials:destroy`
+
+1. **Spaces access key** (access key ID + secret): deleted in **Spaces Object Storage → Access Keys**.
+2. **API token** (`Playwright_DO_TOKEN`): deleted in **API → Tokens**.
+
+The **state bucket is kept**, so the clusters' Terraform state stays where it is. Each deletion is checked with the DigitalOcean APIs (the old key and token must stop working). If a click doesn't land, the terminal says **ACTION NEEDED**.
+
+**Creating them again:** `npm run do:credentials` (or `npm run do:all`) creates a new `Playwright_DO_TOKEN` and a new Spaces key, finds the **same** bucket with the new key, and saves them. `npm run do:cluster` (or the rest of `do:all`) then puts the token, access key and secret **directly into the pipeline's inputs** (`do_token`, `do_access_key`, `do_secret_key`). Before starting the pipeline it checks the token and key still work, so a deleted one is caught before the run. Without the destroy command, every run reuses the same token and key.
 
 **If the control panel looks different** (DigitalOcean changes it now and then), the terminal says **ACTION NEEDED** with exactly what to click. Do that step by hand: the test still reads the new token or key from the page as soon as DigitalOcean shows it.
 
@@ -320,7 +336,7 @@ kubectl get nodes
 
 ## 9. AWS (EKS) flow in detail
 
-`npm run aws:all` runs these tests in order. It needs no GCP settings and doesn't sign in to Google. Nothing is required in `.env`; the defaults match `aws-iam-user/`.
+`npm run aws:all` runs these tests in order. It needs no GCP settings and doesn't sign in to Google. Nothing is required in `.env.aws`; the defaults match `aws-iam-user/`.
 
 | # | Test | What happens |
 | --- | --- | --- |
@@ -351,9 +367,19 @@ All pipeline commands start **Deploy Kubernetes Cluster** like this (`GITHUB_FOR
 
 To let the test submit the form itself, use `GITHUB_FORM=auto`.
 
-## 11. Settings (`.env`)
+## 11. Settings (`.env` files)
 
-Copy `.env.example` to `.env`. **Every setting is listed there with its value**, so cluster names, regions, account names and so on are all changed in one place. If your `.env` is older and lacks some settings, the run prints a `Note:` naming them and uses the built-in defaults (the same values as in `.env.example`). Settings in front of a command (`NAME=value npm run ...`) override `.env`.
+Settings are split into a shared file and **one file per cloud**. A command reads only the shared file and its own cloud's file, so a value for one cloud can never affect another:
+
+| File | Template | Read by | Contains |
+| --- | --- | --- | --- |
+| `.env` | `.env.example` | every command | GitHub repo and form, pipeline file, run timeouts, `HEADLESS` |
+| `.env.gcp` | `.env.gcp.example` | `main-sa`, `all`, `app-sa`, `cluster`, `cluster:destroy`, `test` | project, service accounts, buckets, GKE cluster |
+| `.env.do` | `.env.do.example` | `do:*` | DOKS cluster, region, token and key names |
+| `.env.azure` | `.env.azure.example` | `az:*` | subscription, service principal, AKS cluster |
+| `.env.aws` | `.env.aws.example` | `aws:*` | IAM user, region, EKS cluster, state bucket |
+
+**Every setting is listed in the templates with its value.** If a file lacks some settings, the run prints a `Note:` naming them and uses the built-in defaults (the same values as in the templates). If both files set a value, the cloud file wins, and a value in front of the command (`NAME=value npm run ...`) beats both. An older single `.env` with every setting in it still works.
 
 The command switches (`CLUSTER`, `CLUSTER_ACTION`, `APP_SA`, `FULL_FLOW`, `DO…`/`AZ…`/`AWS…` switches, `*_ONLY`, `PROFILE`) are set by the npm commands and **must not** be in a `.env` file: there they would apply to every command (e.g. `CLUSTER_ACTION=destroy` would turn `npm run all` into a delete), so the run stops with an error if a `.env` file sets them.
 
@@ -394,9 +420,9 @@ The command switches (`CLUSTER`, `CLUSTER_ACTION`, `APP_SA`, `FULL_FLOW`, `DO…
 | --- | --- | --- |
 | `DO_CLUSTER_NAME` | `crack-detection-cluster` | DOKS cluster name |
 | `DO_REGION` | `sfo3` | Region (the pipeline tries others if there's no capacity) |
-| `DO_TOKEN_NAME` | `crack-detection-terraform` | Name of a new API token (the date is added) |
+| `DO_TOKEN_NAME` | `Playwright_DO_TOKEN` | Name of a new API token |
 | `DO_TOKEN_EXPIRY` | `90 days` | `30 days`, `60 days`, `90 days`, `1 year` or `No expiry` |
-| `DO_SPACES_KEY_NAME` | `crack-detection-terraform` | Name of a new Spaces key (the date is added) |
+| `DO_SPACES_KEY_NAME` | `crack-detection-terraform` | Name of a new Spaces key |
 | `DO_NEW_CREDENTIALS` | `false` | Always create a new token + Spaces key |
 | `DO_MANUAL_WAIT_MIN` | `10` | How long to wait if the control panel needs a hand |
 
@@ -435,7 +461,7 @@ The command switches (`CLUSTER`, `CLUSTER_ACTION`, `APP_SA`, `FULL_FLOW`, `DO…
 | `GITHUB_FORM_WAIT_MIN` | `20` | How long to wait for your click |
 | `WAIT_FOR_CLUSTER` | `true` | Follow the run until it finishes |
 | `CLUSTER_TIMEOUT_MIN` | `45` | How long to follow the run |
-| `CLUSTER_ACTION` | `apply` | Set by the `…:destroy` commands (not in `.env`) |
+| `CLUSTER_ACTION` | `apply` | Set by the `…:destroy` commands (not in any `.env` file) |
 | `CLUSTER_WORKFLOW_FILE` | `deploy-kubernetes-cluster.yaml` | Pipeline that creates/deletes the clusters (all clouds) |
 | `SA_WORKFLOW_FILE` | `setup-gcp-service-account.yaml` | Pipeline that creates the GCP target account |
 | `APP_SA_TIMEOUT_MIN` | `15` | How long to follow the Setup GCP Service Account run |
@@ -447,7 +473,7 @@ All of these are **gitignored. Never commit them.**
 
 | Path | Contents |
 | --- | --- |
-| `.env` | Your settings (no secrets) |
+| `.env`, `.env.gcp`, `.env.do`, `.env.azure`, `.env.aws` | Your settings (no secrets) |
 | `.auth/gcp-user.json`, `.auth/github-user.json`, `.auth/do-user.json`, `.auth/azure-user.json`, `.auth/aws-user.json` | Saved sign-in sessions (cookies) |
 | `output/<account>-key.json` | GCP service account JSON key |
 | `output/<account>-key.json.b64` | The same key as single-line base64, as the pipeline expects |
@@ -462,9 +488,9 @@ The key and credential files are readable only by you (mode 600). Delete keys yo
 
 | Problem | Fix |
 | --- | --- |
-| `Missing required env var GCP_PROJECT_ID` | `cp .env.example .env` and fill it in. The `do:`, `az:` and `aws:` commands don't need it. |
-| `S3 bucket … belongs to another AWS account` | Set `AWS_STATE_BUCKET` in `.env` to another (globally unique) name |
-| `Set AZ_SUBSCRIPTION_ID in .env` | Add your subscription ID (Portal → **Subscriptions**) to `.env` |
+| `Missing required env var GCP_PROJECT_ID` | `cp .env.gcp.example .env.gcp` and fill it in. The `do:`, `az:` and `aws:` commands don't need it. |
+| `S3 bucket … belongs to another AWS account` | Set `AWS_STATE_BUCKET` in `.env.aws` to another (globally unique) name |
+| `Set AZ_SUBSCRIPTION_ID in e2e/.env.azure` | Add your subscription ID (Portal → **Subscriptions**) to `.env.azure` |
 | The roles check keeps waiting | Your account can't assign roles on the subscription. Ask an **Owner** to add the two roles to the app, then the test continues. |
 | A Google, GitHub or DigitalOcean page says you're signed out | Sign in in Chrome when the terminal says **ACTION NEEDED**, or run `npm run auth` / `npm run do:auth` / `npm run az:auth` / `npm run aws:auth` |
 | `… not found - the signed-in GitHub account has no access` | Signed in with the wrong GitHub account. Run `CLUSTER=1 npm run auth` and use one with write access. |
@@ -480,7 +506,8 @@ The key and credential files are readable only by you (mode 600). Delete keys yo
 
 ```
 e2e/
-├── .env.example                      settings template (copy to .env)
+├── .env.example                      shared settings template (copy to .env)
+├── .env.<cloud>.example              per-cloud templates: gcp, do, azure, aws (copy to .env.<cloud>)
 ├── playwright.config.ts              test projects: setup, gcp-console, app-sa, cluster, do-console, do-cluster, az-portal, az-cluster, aws-console, aws-cluster
 ├── package.json                      npm commands (section 5)
 │   (lib/profile.ts: PROFILE=<name> -> .env.<name>, .auth/<name>/, output/<name>/)
@@ -492,7 +519,7 @@ e2e/
 │   ├── gcloud.ts                     optional gcloud cross-checks
 │   ├── github.ts                     GitHub Actions: Run workflow form (manual/auto), follow the run
 │   ├── workflow.ts                   reads the workflow's inputs from its YAML
-│   ├── do.ts                         DigitalOcean: token + Spaces key (panel + checks)
+│   ├── do.ts                         DigitalOcean: token + Spaces key + state bucket (create/delete)
 │   ├── azure.ts                      Azure: app registration, secret, roles (Portal + API checks)
 │   ├── aws.ts                        AWS: IAM user, policies, access key (console + signed API checks)
 │   └── paths.ts                      where sessions are saved
@@ -502,6 +529,7 @@ e2e/
     ├── app-service-account.spec.ts   optional: Setup GCP Service Account + app key
     ├── gke-cluster-pipeline.spec.ts  GCP cluster pipeline
     ├── do-credentials.spec.ts        DigitalOcean token + Spaces key
+    ├── do-credentials-destroy.spec.ts  DigitalOcean: delete bucket, Spaces key, token
     ├── do-cluster-pipeline.spec.ts   DigitalOcean cluster pipeline
     ├── az-credentials.spec.ts        Azure service principal, secret, roles
     ├── az-cluster-pipeline.spec.ts   Azure (AKS) cluster pipeline

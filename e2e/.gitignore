@@ -3,6 +3,7 @@ node_modules/
 # Per-profile settings (.env.<profile>) - never commit; the template stays
 .env.*
 !.env.example
+!.env.*.example
 
 # Google session cookies - never commit
 .auth/

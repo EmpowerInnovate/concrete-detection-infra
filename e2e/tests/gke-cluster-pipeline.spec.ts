@@ -2,6 +2,7 @@ import { test, expect } from '@playwright/test';
 import fs from 'node:fs';
 import { appSaCfg, cfg, choiceInputs, clusterCfg, emailOf, githubCfg, keyFiles } from '../lib/config';
 import { GitHubActions } from '../lib/github';
+import { keyWorks } from '../lib/gcs';
 
 /**
  * By default (GITHUB_FORM=manual) the test opens the form, pre-fills it, puts the key on your
@@ -23,7 +24,7 @@ test(`${clusterCfg.action} GKE cluster "${clusterCfg.clusterName}" with the depl
   // Whose key: the admin account (SA_ID) or the app account from "Setup GCP Service Account".
   const accountId = clusterCfg.keyFrom === 'app' ? appSaCfg.name : cfg.saId;
   if (clusterCfg.keyFrom === 'admin' && !cfg.isRealAccount) {
-    throw new Error('Set SA_ID in .env to the service account whose key the pipeline should use.');
+    throw new Error('Set SA_ID in .env.gcp to the service account whose key the pipeline should use.');
   }
   const b64File = keyFiles(accountId).b64;
   if (!fs.existsSync(b64File)) {
@@ -36,6 +37,13 @@ test(`${clusterCfg.action} GKE cluster "${clusterCfg.clusterName}" with the depl
   const key = JSON.parse(Buffer.from(keyBase64, 'base64').toString('utf8'));
   expect(key.client_email, `${b64File} belongs to another account`).toBe(emailOf(accountId));
   expect(key.project_id, `${b64File} is for another project`).toBe(cfg.projectId);
+  const json = keyFiles(accountId).json;
+  if (fs.existsSync(json) && !(await keyWorks(json, 2))) {
+    throw new Error(
+      `Google rejects the key of ${key.client_email} (deleted, disabled or expired) - the pipeline would fail with "Invalid JWT Signature". ` +
+        (clusterCfg.keyFrom === 'app' ? 'Run `npm run all` (or `npm run app-sa`) again: it replaces a key Google rejects.' : 'Run `npm run main-sa` again: it replaces a key Google rejects.'),
+    );
+  }
   console.log(`Using the key of ${key.client_email}`);
 
   const gh = new GitHubActions(page, githubCfg.repo);

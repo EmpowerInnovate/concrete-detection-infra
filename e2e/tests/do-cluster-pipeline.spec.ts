@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { clusterCfg, doCfg, githubCfg } from '../lib/config';
 import { GitHubActions } from '../lib/github';
-import { expectValidCredentials, loadCredentials } from '../lib/do';
+import { expectValidCredentials, loadCredentials, spacesKeyWorks, tokenWorks } from '../lib/do';
 
 /**
  * Actions -> "Deploy Kubernetes Cluster" -> Run workflow with provider = digitalocean, the API token
@@ -22,6 +22,10 @@ test(`${doCfg.action} DigitalOcean cluster "${doCfg.clusterName}" with the deplo
     expectValidCredentials(creds);
   } catch {
     throw new Error(`${doCfg.credentialsFile} is missing or incomplete. Create the credentials first: npm run do:all (or npm run do:credentials).`);
+  }
+  // Deleted with npm run do:credentials:destroy (or by hand)? Then the pipeline would fail - say so now.
+  if (!(await tokenWorks(creds.token)) || !(await spacesKeyWorks(creds))) {
+    throw new Error('The saved API token or Spaces key no longer works (deleted?). Create new ones first: npm run do:credentials (or npm run do:all).');
   }
 
   const gh = new GitHubActions(page, githubCfg.repo);

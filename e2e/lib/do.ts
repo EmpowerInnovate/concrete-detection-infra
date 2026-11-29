@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { doCfg } from './config';
+import { sigv4 } from './aws';
 import { announce, waitForDoSignIn } from './signin';
 
 // ---------------------------------------------------------------- saved credentials
@@ -13,6 +14,8 @@ export type DoCredentials = {
   spacesAccessKey?: string;
   spacesSecretKey?: string;
   spacesKeyName?: string;
+  stateBucket?: string;
+  stateBucketRegion?: string;
 };
 
 /** API token: "dop_v1_" + 64 hex characters. */
@@ -89,6 +92,56 @@ export async function spacesKeyWorks(c: DoCredentials, region = doCfg.region): P
   } catch {
     return false;
   }
+}
+
+// ---------------------------------------------------------------- Terraform state bucket (Spaces)
+
+/** Same names as the pipeline's "Terraform Init (DigitalOcean)" step, so it finds the bucket made here. */
+export const STATE_BUCKET_PREFIX = 'terraform-crack-detection';
+export const SPACES_REGIONS = ['nyc3', 'sfo3', 'sfo2', 'ams3', 'fra1', 'sgp1', 'syd1', 'blr1', 'lon1', 'tor1', 'atl1'];
+
+/** Signed S3 request to a Spaces region (Spaces signs everything with region "us-east-1"). */
+async function spaces(c: DoCredentials, method: string, region: string, urlPath = '/'): Promise<Response> {
+  const url = `https://${region}.digitaloceanspaces.com${urlPath}`;
+  const headers = sigv4({ method, url, region: 'us-east-1', service: 's3', accessKeyId: c.spacesAccessKey!, secretAccessKey: c.spacesSecretKey! });
+  return fetch(url, { method, headers });
+}
+
+/** Buckets this key sees in a region. */
+export async function bucketsIn(c: DoCredentials, region: string): Promise<string[]> {
+  const r = await spaces(c, 'GET', region).catch(() => undefined);
+  if (!r?.ok) return [];
+  return [...(await r.text()).matchAll(/<Name>([^<]+)<\/Name>/g)].map((m) => m[1]);
+}
+
+/** The pipeline's pick: "<prefix>" first, else the first "<prefix>-*" bucket (sorted), in any region. */
+export async function findStateBucket(c: DoCredentials): Promise<{ bucket: string; region: string } | undefined> {
+  for (const region of SPACES_REGIONS) {
+    const names = await bucketsIn(c, region);
+    const bucket = names.find((n) => n === STATE_BUCKET_PREFIX) ?? names.filter((n) => n.startsWith(`${STATE_BUCKET_PREFIX}-`)).sort()[0];
+    if (bucket) return { bucket, region };
+  }
+  return undefined;
+}
+
+/** Name the pipeline would create: "<prefix>-" + first 8 hex chars of sha256(account UUID). */
+export async function newStateBucketName(token: string): Promise<string> {
+  const r = await fetch('https://api.digitalocean.com/v2/account', { headers: { Authorization: `Bearer ${token}` } });
+  const uuid = ((await r.json()) as { account?: { uuid?: string } }).account?.uuid;
+  if (!uuid) throw new Error('Could not read the DigitalOcean account UUID with the API token.');
+  return `${STATE_BUCKET_PREFIX}-${crypto.createHash('sha256').update(uuid).digest('hex').slice(0, 8)}`;
+}
+
+/** Creates a Spaces bucket (private). */
+export async function createBucket(c: DoCredentials, bucket: string, region: string): Promise<void> {
+  const r = await spaces(c, 'PUT', region, `/${bucket}`);
+  if (!r.ok && r.status !== 409) throw new Error(`Creating Spaces bucket ${bucket} in ${region} failed: ${r.status} ${await r.text()}`);
+}
+
+/** True if this key can read the bucket (HEAD bucket). */
+export async function canUseBucket(c: DoCredentials, bucket: string, region: string): Promise<boolean> {
+  const r = await spaces(c, 'HEAD', region, `/${bucket}`).catch(() => undefined);
+  return r?.status === 200;
 }
 
 // ---------------------------------------------------------------- control panel
@@ -250,6 +303,44 @@ export class DoConsole {
         'Leave the new Access Key ID and Secret visible on the page (the secret is shown only once).',
       ],
     );
+  }
+
+  // ---------------------------------------------------------------- delete (npm run do:credentials:destroy)
+
+  /** Row of the token/key list that contains `text`, then its "More" menu -> Delete -> confirm. Best effort. */
+  private async deleteRow(text: string, confirmWord: RegExp): Promise<void> {
+    const row = this.page.getByRole('row').filter({ hasText: text }).filter({ visible: true }).first();
+    const item = (await row.isVisible({ timeout: 15_000 }).catch(() => false))
+      ? row
+      : this.page.locator('li, [class*="row" i]').filter({ hasText: text }).filter({ visible: true }).first();
+    if (!(await item.isVisible({ timeout: 5_000 }).catch(() => false))) return;
+    await this.tryClick(
+      item.getByRole('button', { name: /more|actions|options|\.\.\./i }),
+      item.getByRole('button').last(),
+    );
+    if (!(await this.tryClick(this.page.getByRole('menuitem', { name: /^delete/i }), this.page.getByText(/^delete$/i)))) return;
+    const dialog = this.page.getByRole('dialog').filter({ visible: true }).last();
+    // Some confirm dialogs ask you to type the name first.
+    const input = dialog.getByRole('textbox').first();
+    if (await input.isVisible({ timeout: 2_000 }).catch(() => false)) await input.fill(text).catch(() => {});
+    await this.tryClick(dialog.getByRole('button', { name: confirmWord }), this.page.getByRole('button', { name: confirmWord }).last());
+  }
+
+  /** API -> Tokens: delete the token named `name`. The caller checks with the API that it no longer works. */
+  async deleteApiToken(name: string): Promise<void> {
+    await this.goto('/account/api/tokens');
+    await this.deleteRow(name, /^delete( token)?$/i);
+  }
+
+  /** Spaces -> Access Keys: delete the key with this ID. The caller checks that Spaces rejects it. */
+  async deleteSpacesKey(accessKey: string): Promise<void> {
+    await this.goto('/spaces/access_keys');
+    await this.deleteRow(accessKey, /^delete( (access )?key)?$/i);
+  }
+
+  /** Wait (announcing what to do by hand after a while) until `gone` is true. */
+  async waitUntilGone(gone: () => Promise<boolean>, help: string[]): Promise<void> {
+    await this.waitForValue(async () => ((await gone()) ? true : undefined), help);
   }
 }
 

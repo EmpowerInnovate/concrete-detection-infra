@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { awsCfg } from './config';
+import { OUTPUT_DIR } from './profile';
 import { announce, waitForAwsSignIn } from './signin';
 
 // ---------------------------------------------------------------- saved credentials
@@ -205,7 +206,10 @@ export class AwsConsole {
       }
       await this.page.waitForTimeout(3_000);
     }
-    throw new Error(`Timed out waiting in the AWS Console. ${help.join(' ')}`);
+    // test-results/ is wiped by the next run, so keep a screenshot where it survives.
+    const shot = path.join(OUTPUT_DIR, 'aws-console-timeout.png');
+    await this.page.screenshot({ path: shot, fullPage: true }).catch(() => {});
+    throw new Error(`Timed out waiting in the AWS Console (screenshot: ${shot}). ${help.join(' ')}`);
   }
 
   private userArn = (text: string, name: string) =>
@@ -214,12 +218,33 @@ export class AwsConsole {
   /** Does the user exist? Reads its details page (ARN shown) or the "not found" message. */
   async userExists(name: string): Promise<boolean> {
     await this.goto(`#/users/details/${name}`);
+    return this.readUserPage(this.page, name);
+  }
+
+  /**
+   * Same check in a separate background tab, so the tab you may be typing in (creating the user by
+   * hand) is never navigated away.
+   */
+  async userExistsInBackground(name: string): Promise<boolean> {
+    const tab = await this.page.context().newPage();
+    try {
+      await tab.goto(`${CONSOLE}#/users/details/${name}`, { waitUntil: 'domcontentloaded' });
+      return await this.readUserPage(tab, name);
+    } catch {
+      return false;
+    } finally {
+      await tab.close().catch(() => {});
+      await this.page.bringToFront().catch(() => {});
+    }
+  }
+
+  private async readUserPage(page: Page, name: string): Promise<boolean> {
     const deadline = Date.now() + 45_000;
     while (Date.now() < deadline) {
-      const t = await this.text();
+      const t = await page.locator('body').innerText().catch(() => '');
       if (this.userArn(t, name)) return true;
       if (/cannot be found|NoSuchEntity|does not exist|not found/i.test(t)) return false;
-      await this.page.waitForTimeout(1_500);
+      await page.waitForTimeout(1_500);
     }
     return false;
   }
@@ -235,23 +260,33 @@ export class AwsConsole {
         await this.page.waitForTimeout(2_500);
       }
       const row = this.page.getByRole('row').filter({ has: this.page.getByText(p, { exact: true }) }).filter({ visible: true }).first();
-      const box = row.getByRole('checkbox').first();
+      const box = row.getByRole('checkbox').or(this.page.getByRole('checkbox', { name: new RegExp(`\\b${p}\\b`) })).first();
       if (await box.isVisible({ timeout: 10_000 }).catch(() => false)) {
         if (!(await box.isChecked().catch(() => false))) await box.check({ force: true }).catch(() => box.click({ force: true }).catch(() => {}));
+      } else {
+        console.warn(`  Policy "${p}": its checkbox wasn't found - tick it by hand.`);
       }
     }
   }
 
   /** Users -> Create user: name, no console access, attach the policies directly. */
   async createUser(name: string, policies: string[]): Promise<void> {
+    // Each step says in the terminal where it stopped, so a changed console page is easy to spot.
+    const stuck = (what: string) => console.warn(`  Create user: ${what} not found - finish this step by hand.`);
     await this.goto('#/users/create');
-    const input = this.page.getByLabel(/user name/i).or(this.page.getByRole('textbox', { name: /user name/i })).filter({ visible: true }).first();
-    if (!(await input.isVisible({ timeout: 20_000 }).catch(() => false))) return;
+    const input = this.page
+      .getByLabel(/user name/i)
+      .or(this.page.getByRole('textbox', { name: /user name/i }))
+      .or(this.page.getByPlaceholder(/user name/i))
+      .filter({ visible: true })
+      .first();
+    if (!(await input.isVisible({ timeout: 30_000 }).catch(() => false))) return stuck('"User name" field');
     await input.fill(name);
-    if (!(await this.click([this.page.getByRole('button', { name: /^next$/i })]))) return;
+    if (!(await this.click([this.page.getByRole('button', { name: /^next$/i })]))) return stuck('"Next" (step 1)');
     await this.pickPolicies(policies);
-    if (!(await this.click([this.page.getByRole('button', { name: /^next$/i })]))) return;
-    await this.click([this.page.getByRole('button', { name: /^create user$/i })], 15_000);
+    if (!(await this.click([this.page.getByRole('button', { name: /^next$/i })]))) return stuck('"Next" (permissions)');
+    if (!(await this.click([this.page.getByRole('button', { name: /^create user$/i })], 15_000))) return stuck('"Create user"');
+    console.log('  Create user: clicked "Create user".');
     await this.page.waitForTimeout(5_000);
   }
 

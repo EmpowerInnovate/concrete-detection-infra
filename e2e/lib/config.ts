@@ -4,7 +4,7 @@ import { OUTPUT_DIR } from './profile';
 function required(name: string): string {
   const value = process.env[name]?.trim();
   if (!value) {
-    throw new Error(`Missing required env var ${name}. Copy e2e/.env.example to e2e/.env and set it.`);
+    throw new Error(`Missing required env var ${name}. Set it in e2e/.env.gcp (copy e2e/.env.gcp.example) - or e2e/.env.`);
   }
   return value;
 }
@@ -198,7 +198,7 @@ export const doCfg = {
   clusterName: process.env.DO_CLUSTER_NAME?.trim() || 'crack-detection-cluster',
   /** nyc3 often has no DOKS capacity; the pipeline falls back to other regions by itself. */
   region: process.env.DO_REGION?.trim() || 'sfo3',
-  tokenName: process.env.DO_TOKEN_NAME?.trim() || 'crack-detection-terraform',
+  tokenName: process.env.DO_TOKEN_NAME?.trim() || 'Playwright_DO_TOKEN',
   /** As offered in the control panel: 30 days | 60 days | 90 days | 1 year | No expiry */
   tokenExpiry: process.env.DO_TOKEN_EXPIRY?.trim() || '90 days',
   spacesKeyName: process.env.DO_SPACES_KEY_NAME?.trim() || 'crack-detection-terraform',

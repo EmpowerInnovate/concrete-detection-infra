@@ -181,7 +181,7 @@ test.describe(`GCP service account "${cfg.saId}" in project "${cfg.projectId}"`,
     const status = await bucketStatus(token, bucket);
     if (status === 'ours') return console.log(`gs://${bucket} exists - the pipelines use it.`);
     if (status === 'taken') {
-      throw new Error(`gs://${bucket} belongs to another project (bucket names are global). Set GCP_BACKEND_BUCKET in .env to a unique name.`);
+      throw new Error(`gs://${bucket} belongs to another project (bucket names are global). Set GCP_BACKEND_BUCKET in .env.gcp to a unique name.`);
     }
     if (!cfg.createBackendBucket || !cfg.isRealAccount) {
       throw new Error(`gs://${bucket} doesn't exist. Create it, or run with SA_ID set and CREATE_BACKEND_BUCKET=true.`);

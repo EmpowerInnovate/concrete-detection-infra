@@ -3,39 +3,49 @@ import fs from 'node:fs';
 import path from 'node:path';
 import dotenv from 'dotenv';
 import { AUTH_FILE, AWS_AUTH_FILE, AZ_AUTH_FILE, DO_AUTH_FILE, GITHUB_AUTH_FILE } from './lib/paths';
-import { ENV_FILE, PROFILE } from './lib/profile';
+import { CLOUD, CLOUD_ENV_FILE, ENV_FILE, PROFILE } from './lib/profile';
 
-// .env, or .env.<profile> with PROFILE=<profile> (see lib/profile.ts).
-dotenv.config({ path: ENV_FILE });
+// Settings: this cloud's file (.env.gcp / .env.do / .env.azure / .env.aws) first, then the shared .env
+// (the first file to set a value wins; a value in front of the command beats both). With
+// PROFILE=<p>: .env.<p>.<cloud> and .env.<p>. An older single .env with every setting still works.
+const ENV_FILES = [CLOUD_ENV_FILE, ENV_FILE].filter((f) => fs.existsSync(f));
+for (const f of ENV_FILES) dotenv.config({ path: f });
 
-// Switches the npm commands set themselves. In a .env file they would apply to EVERY command
+// Switches the npm commands set themselves. In a settings file they would apply to EVERY command
 // (e.g. CLUSTER_ACTION=destroy would turn `npm run all` into a delete), so they are refused there.
 const COMMAND_SWITCHES = [
   'CLUSTER', 'APP_SA', 'FULL_FLOW', 'CLUSTER_ACTION', 'FORCE_AUTH', 'PROFILE',
-  'DO', 'DO_CLUSTER', 'DO_FULL_FLOW', 'DO_ONLY', 'AZ', 'AZ_CLUSTER', 'AZ_FULL_FLOW', 'AZ_ONLY',
+  'DO', 'DO_CLUSTER', 'DO_FULL_FLOW', 'DO_ONLY', 'DO_DESTROY', 'AZ', 'AZ_CLUSTER', 'AZ_FULL_FLOW', 'AZ_ONLY',
   'AWS', 'AWS_CLUSTER', 'AWS_FULL_FLOW', 'AWS_ONLY',
 ];
-const fileSettings = fs.existsSync(ENV_FILE) ? dotenv.parse(fs.readFileSync(ENV_FILE)) : {};
-const misplaced = COMMAND_SWITCHES.filter((k) => k in fileSettings);
-if (misplaced.length) {
-  throw new Error(
-    `${path.basename(ENV_FILE)} sets ${misplaced.join(', ')} - these are set by the npm commands ` +
-      `(e.g. npm run cluster:destroy sets CLUSTER_ACTION=destroy). Remove them from ${path.basename(ENV_FILE)}.`,
-  );
+const parse = (f: string) => (fs.existsSync(f) ? dotenv.parse(fs.readFileSync(f)) : {});
+for (const f of ENV_FILES) {
+  const misplaced = COMMAND_SWITCHES.filter((k) => k in parse(f));
+  if (misplaced.length) {
+    throw new Error(
+      `${path.basename(f)} sets ${misplaced.join(', ')} - these are set by the npm commands ` +
+        `(e.g. npm run cluster:destroy sets CLUSTER_ACTION=destroy). Remove them from ${path.basename(f)}.`,
+    );
+  }
 }
-// Settings from .env.example that this .env file doesn't have yet: they use the built-in default.
+// Settings from the templates (.env.example + .env.<cloud>.example) that no file sets: built-in default.
 if (!process.env.E2E_SETTINGS_CHECKED) {
   process.env.E2E_SETTINGS_CHECKED = '1';
-  const template = path.join(__dirname, '.env.example');
-  const known = fs.existsSync(template) ? Object.keys(dotenv.parse(fs.readFileSync(template))) : [];
-  const missing = known.filter((k) => !(k in fileSettings));
-  if (fs.existsSync(ENV_FILE) && missing.length) {
-    console.log(`Note: ${path.basename(ENV_FILE)} doesn't set ${missing.join(', ')} - using the built-in defaults (the values shown in .env.example).`);
+  const have = { ...parse(ENV_FILE), ...parse(CLOUD_ENV_FILE) };
+  const known = [path.join(__dirname, '.env.example'), path.join(__dirname, `.env.${CLOUD}.example`)].flatMap((t) => Object.keys(parse(t)));
+  const missing = known.filter((k) => !(k in have));
+  if (!ENV_FILES.length) {
+    console.log(`Note: no settings file yet - create them with: cp .env.example .env && cp .env.${CLOUD}.example .env.${CLOUD}  (then edit them)`);
+  } else if (missing.length) {
+    console.log(
+      `Note: ${ENV_FILES.map((f) => path.basename(f)).join(' / ')} don't set ${missing.join(', ')} - using the built-in defaults ` +
+        `(the values shown in .env.example / .env.${CLOUD}.example).`,
+    );
   }
 }
 if (PROFILE && !process.env.E2E_PROFILE_SHOWN) {
   process.env.E2E_PROFILE_SHOWN = '1';
-  console.log(`Profile: ${PROFILE} (${path.basename(ENV_FILE)}, .auth/${PROFILE}/, output/${PROFILE}/)`);
+  console.log(`Profile: ${PROFILE} (${ENV_FILES.map((f) => path.basename(f)).join(', ')}, .auth/${PROFILE}/, output/${PROFILE}/)`);
 }
 
 // One run ID shared by the main process and every worker, so all tests use the
@@ -116,6 +126,13 @@ export default defineConfig({
       testMatch: /do-credentials\.spec\.ts/,
       dependencies: ['setup'],
       use: { storageState: fs.existsSync(DO_AUTH_FILE) ? DO_AUTH_FILE : undefined },
+    },
+    {
+      // npm run do:credentials:destroy: deletes the state bucket, Spaces key and API token.
+      name: 'do-destroy',
+      testMatch: /do-credentials-destroy\.spec\.ts/,
+      dependencies: ['setup'],
+      use: { storageState: fs.existsSync(DO_AUTH_FILE) ? DO_AUTH_FILE : undefined, trace: 'off', video: 'off' },
     },
     {
       // DigitalOcean cluster pipeline (DO_CLUSTER=1). `npm run do:all` gets the credentials first;

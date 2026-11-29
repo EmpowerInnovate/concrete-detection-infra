@@ -31,7 +31,7 @@ async function portal(browser: import('@playwright/test').Browser) {
 test('1. service principal + client secret (reused if the secret still works, else created)', async ({ browser }) => {
   test.setTimeout(azCfg.manualWaitMs * 2 + 15 * 60_000);
   if (!azCfg.subscriptionId) {
-    throw new Error('Set AZ_SUBSCRIPTION_ID in e2e/.env (Azure Portal -> Subscriptions -> Subscription ID).');
+    throw new Error('Set AZ_SUBSCRIPTION_ID in e2e/.env.azure (Azure Portal -> Subscriptions -> Subscription ID).');
   }
   const tenantId = azCfg.tenantId || (await tenantOfSubscription(azCfg.subscriptionId));
   let creds: AzureCredentials = { ...loadCredentials(), subscriptionId: azCfg.subscriptionId, tenantId, appName: azCfg.appName };

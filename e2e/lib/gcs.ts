@@ -9,7 +9,7 @@ import fs from 'node:fs';
 type Key = { client_email: string; private_key: string; token_uri?: string };
 
 /** OAuth access token for a service account key (JWT bearer grant). */
-export async function accessToken(keyFile: string, scope = 'https://www.googleapis.com/auth/devstorage.full_control'): Promise<string> {
+export async function accessToken(keyFile: string, scope = 'https://www.googleapis.com/auth/devstorage.full_control', tries = 6): Promise<string> {
   const key = JSON.parse(fs.readFileSync(keyFile, 'utf8')) as Key;
   const aud = key.token_uri || 'https://oauth2.googleapis.com/token';
   const now = Math.floor(Date.now() / 1000);
@@ -24,8 +24,21 @@ export async function accessToken(keyFile: string, scope = 'https://www.googleap
       body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion }),
     });
     if (r.ok) return ((await r.json()) as { access_token: string }).access_token;
-    if (i >= 5) throw new Error(`Could not get a token for ${key.client_email}: ${r.status} ${await r.text()}`);
+    if (i >= tries - 1) throw new Error(`Could not get a token for ${key.client_email}: ${r.status} ${await r.text()}`);
     await new Promise((res) => setTimeout(res, 10_000));
+  }
+}
+
+/**
+ * True if Google accepts the key (it can sign in with it). A key that was deleted or disabled in the
+ * Console fails with "invalid_grant: Invalid JWT Signature" - exactly what Terraform would hit in the pipeline.
+ */
+export async function keyWorks(keyFile: string, tries = 1): Promise<boolean> {
+  try {
+    await accessToken(keyFile, 'https://www.googleapis.com/auth/cloud-platform', tries);
+    return true;
+  } catch {
+    return false;
   }
 }
 

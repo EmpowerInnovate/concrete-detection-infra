@@ -4,6 +4,7 @@ import { appSaCfg, cfg, choiceInputs, emailOf, githubCfg, keyFiles, TARGET_ROLES
 import { GcpConsole } from '../lib/gcp-console';
 import * as gcloud from '../lib/gcloud';
 import { GitHubActions } from '../lib/github';
+import { keyWorks } from '../lib/gcs';
 import { createOrReuseJsonKey } from '../lib/keys';
 import { AUTH_FILE } from '../lib/paths';
 
@@ -66,11 +67,18 @@ test(`target service account "${appSaCfg.name}" exists with its 4 roles (Setup G
   );
 
   const admin = keyFiles(cfg.saId);
-  if (!cfg.isRealAccount) throw new Error('Set SA_ID in .env to the admin service account whose key the pipeline uses.');
+  if (!cfg.isRealAccount) throw new Error('Set SA_ID in .env.gcp to the admin service account whose key the pipeline uses.');
   if (!fs.existsSync(admin.b64)) {
-    throw new Error(`${admin.b64} not found. Create the main admin service account and its key first: npm run main-sa (with SA_ID set in .env).`);
+    throw new Error(`${admin.b64} not found. Create the main admin service account and its key first: npm run main-sa (with SA_ID set in .env.gcp).`);
   }
   const adminKeyB64 = fs.readFileSync(admin.b64, 'utf8').trim();
+  // The pipeline's Terraform fails with "Invalid JWT Signature" if this key was deleted or disabled.
+  if (!(await keyWorks(admin.json, 2))) {
+    throw new Error(
+      `Google rejects the main admin key ${admin.json} (deleted, disabled or expired). ` +
+        'Run `npm run main-sa` again: it replaces a key Google rejects.',
+    );
+  }
 
   const gh = new GitHubActions(page, githubCfg.repo);
   let runUrl = '';
@@ -88,7 +96,10 @@ test(`target service account "${appSaCfg.name}" exists with its 4 roles (Setup G
     runUrl = await gh.startWorkflow(appSaCfg.workflowFile, inputs, ['gcp_sa_key_base64'], {
       manual: githubCfg.manualForm,
       manualWaitMs: githubCfg.manualWaitMs,
-      notes: [`Key file (gcp_sa_key_base64): ${admin.b64}`],
+      notes: [
+        `Key file (gcp_sa_key_base64): ${admin.b64}`,
+        'gcp_sa_key_base64 must NOT be empty: an empty field makes the pipeline use the old MAHESH_GCP_SERVICE_ACCOUNT_KEY secret instead.',
+      ],
     });
     console.log(`Run started: ${runUrl}`);
   });
