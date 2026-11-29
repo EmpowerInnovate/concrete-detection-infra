@@ -126,7 +126,7 @@ The two levels above are automated by the Playwright tests in [`e2e/`](e2e/READM
 
 | Command | Level | What it does |
 | :--- | :--- | :--- |
-| `npm run main-sa` | **Level 1** (run once) | In the GCP Console: enables the IAM, Cloud Resource Manager and Service Usage APIs if they're off; creates or reuses the **Main Admin Service Account** (`SA_ID` in `e2e/.env`), checks its 5 admin roles and grants any missing ones, downloads its JSON key and writes the single-line base64 (`e2e/output/<SA_ID>-key.json.b64`); creates the Terraform state bucket (`GCP_BACKEND_BUCKET`) if it doesn't exist. |
+| `npm run main-sa` | **Level 1** (run once) | In the GCP Console: enables the IAM, Cloud Resource Manager and Service Usage APIs if they're off; creates or reuses the **Main Admin Service Account** (`SA_ID` in `e2e/.env.gcp`), checks its 5 admin roles and grants any missing ones, downloads its JSON key and writes the single-line base64 (`e2e/output/<SA_ID>-key.json.b64`); creates the Terraform state bucket (`GCP_BACKEND_BUCKET`) if it doesn't exist. |
 | `npm run all` | **Level 2 + 3** | Reuses the **Target Deployment Service Account** (`APP_SA_NAME`, default `crack-detection-1`) if it already has its 4 roles; otherwise starts **Setup GCP Service Account** with the main admin key, which creates it and binds the roles. Checks the 4 roles on the IAM page, downloads the target key as single-line base64, then starts **Deploy Kubernetes Cluster** with **the target key** and follows it until the GKE cluster is ready. |
 | `npm run cluster:destroy` | Level 3 | Deletes the GKE cluster with the same pipeline (`action = destroy`), using the target key. |
 

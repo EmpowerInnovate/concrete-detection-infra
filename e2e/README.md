@@ -24,7 +24,7 @@ Key points:
 1. [Prerequisites](#1-prerequisites)
 2. [One-time setup](#2-one-time-setup)
 3. [Signing in](#3-signing-in)
-4. [Quick start](#4-quick-start)
+4. [Quick start (copy-paste runbook)](#4-quick-start-copy-paste-runbook)
 5. [All npm commands](#5-all-npm-commands)
 6. [GCP flow in detail](#6-gcp-flow-in-detail)
 7. [DigitalOcean flow in detail](#7-digitalocean-flow-in-detail)
@@ -63,20 +63,27 @@ cp .env.azure.example .env.azure
 cp .env.aws.example .env.aws
 ```
 
-The minimum `.env` for GCP:
+The values you usually change, per file:
 
 ```bash
+# .env (shared)
+GITHUB_REPO=EmpowerInnovate/concrete-detection-infra
+
+# .env.gcp
 GCP_PROJECT_ID=concrete-detection-8
 SA_ID=empowerinnovate-sa-1
 SA_DISPLAY_NAME=empowerinnovate-sa-1
-GITHUB_REPO=EmpowerInnovate/concrete-detection-infra
+APP_SA_NAME=crack-detection-1
 GCP_ACCOUNT_NAME=empowerinnovate
 GCP_BACKEND_BUCKET=crack-detection-terraform-1
 CLUSTER_NAME=crack-detection-cluster
 GCP_CLUSTER_ZONE=us-central1-a
+
+# .env.azure
+AZ_SUBSCRIPTION_ID=<your subscription id>
 ```
 
-DigitalOcean works with the defaults and needs no GCP values.
+DigitalOcean and AWS work with the defaults in their templates and need no GCP values.
 
 ## 3. Signing in
 
@@ -98,47 +105,126 @@ Sign in in that Chrome window and the run carries on by itself. Sessions are sav
 | GitHub | commands that start a pipeline | `.auth/github-user.json` | `CLUSTER=1 npm run auth` |
 | DigitalOcean | only when a token or Spaces key has to be created | `.auth/do-user.json` | `npm run do:auth` |
 
-## 4. Quick start
+## 4. Quick start (copy-paste runbook)
 
-**GCP: create a GKE cluster** (two steps, see section 6)
+Every block below is run from the `e2e/` folder. When the terminal says **ACTION NEEDED**, do that one thing in the Chrome window (sign in, or click **Run workflow** on the pre-filled GitHub form) and the test continues by itself.
+
+### First time on a computer
+
 ```bash
-npm run main-sa             # once: main admin SA (SA_ID) + 5 roles -> key + base64
-npm run all                 # Setup GCP Service Account -> target SA + 4 roles -> its key -> cluster pipeline
+cd ~/ClaudeProjects/ConcreteDetectionInfraProject/concrete-detection-infra/e2e
+npm install
+npx playwright install chrome            # skip if Google Chrome is already installed
+cp -n .env.example .env                  # shared settings: GitHub repo, form, timeouts
+cp -n .env.gcp.example .env.gcp          # then edit the cloud files you use
+cp -n .env.do.example .env.do
+cp -n .env.azure.example .env.azure
+cp -n .env.aws.example .env.aws
 ```
 
-**GCP: delete it**
+### GCP (GKE)
+
+Set in `.env.gcp`: `GCP_PROJECT_ID`, `SA_ID` (main admin account), `APP_SA_NAME` (cluster account), `GCP_BACKEND_BUCKET`, `CLUSTER_NAME`, `GCP_CLUSTER_ZONE`.
+
 ```bash
-npm run cluster:destroy     # same pipeline with action = destroy (you click Run workflow)
+# 1. Once per project: APIs on -> main admin SA + 5 roles -> JSON key -> base64 -> state bucket
+npm run main-sa
+
+# 2. Target SA (Setup GCP Service Account pipeline) + 4 roles -> its key -> GKE cluster
+npm run all
+
+# Connect
+gcloud container clusters get-credentials <CLUSTER_NAME> --zone <GCP_CLUSTER_ZONE> --project <GCP_PROJECT_ID>
+kubectl get nodes
+
+# Delete the cluster (the service accounts, keys and bucket stay)
+npm run cluster:destroy
 ```
 
-**DigitalOcean: create a DOKS cluster**
+Only parts of it:
+
 ```bash
-npm run do:all              # API token -> Spaces key -> pipeline (you click Run workflow)
+npm run app-sa              # target SA + roles + key, no cluster
+npm run cluster             # cluster only, with the target key already in output/
+NEW_KEY=true npm run main-sa  # force a new main admin key
 ```
 
-**DigitalOcean: delete it**
+### DigitalOcean (DOKS)
+
+Set in `.env.do`: `DO_CLUSTER_NAME`, `DO_REGION`, `DO_TOKEN_NAME` (default `Playwright_DO_TOKEN`).
+
 ```bash
+# Everything in one go: API token -> Spaces access key -> state bucket -> cluster pipeline
+npm run do:all
+
+# ...or in two separate commands
+npm run do:credentials      # API token (Playwright_DO_TOKEN) + Spaces access key + state bucket
+npm run do:cluster          # cluster pipeline; token, access key and secret are filled in automatically
+
+# Connect
+doctl auth init -t "$(python3 -c 'import json;print(json.load(open("output/do-credentials.json"))["token"])')"
+doctl kubernetes cluster kubeconfig save <DO_CLUSTER_NAME>
+kubectl get nodes
+
+# Delete the cluster
 npm run do:cluster:destroy
+
+# Delete the credentials: Spaces access key + secret and API token (the state bucket is KEPT)
+npm run do:credentials:destroy
+
+# New credentials for the same bucket later
+npm run do:credentials      # or npm run do:all
 ```
 
-**Azure: create an AKS cluster** (set `AZ_SUBSCRIPTION_ID` in `.env.azure` first)
-```bash
-npm run az:all              # app registration + secret -> roles -> pipeline (you click Run workflow)
-```
+Existing credentials are reused on every run while they still work; deleted ones are created again.
 
-**Azure: delete it**
+### Azure (AKS)
+
+Set in `.env.azure`: `AZ_SUBSCRIPTION_ID` (required), `AZ_CLUSTER_NAME`, `AZ_LOCATION`, `AZ_SP_NAME`.
+
 ```bash
+# Everything in one go: app registration + client secret -> Contributor + User Access Administrator -> cluster pipeline
+npm run az:all
+
+# ...or in two separate commands
+npm run az:credentials      # service principal + secret + roles
+npm run az:cluster          # cluster pipeline with the saved service principal
+
+# Connect
+az aks get-credentials --resource-group <AZ_CLUSTER_NAME>-rg --name <AZ_CLUSTER_NAME>
+kubectl get nodes
+
+# Delete the cluster
 npm run az:cluster:destroy
 ```
 
-**AWS: create an EKS cluster**
+### AWS (EKS)
+
+Set in `.env.aws`: `AWS_CLUSTER_NAME`, `AWS_REGION`, `AWS_IAM_USER` (default `crack-detection-eks-deployer`).
+
 ```bash
-npm run aws:all             # IAM user + policies + access key -> pipeline (you click Run workflow)
+# Everything in one go: IAM user + PowerUserAccess + IAMFullAccess -> access key -> state bucket name -> cluster pipeline
+npm run aws:all
+
+# ...or in two separate commands
+npm run aws:credentials     # IAM user + policies + access key + bucket name
+npm run aws:cluster         # cluster pipeline with the saved access key
+
+# Connect
+aws eks update-kubeconfig --region <AWS_REGION> --name <AWS_CLUSTER_NAME>
+kubectl get nodes
+
+# Delete the cluster
+npm run aws:cluster:destroy
 ```
 
-**AWS: delete it**
+### Useful extras
+
 ```bash
-npm run aws:cluster:destroy
+GITHUB_FORM=auto npm run do:cluster   # submit the GitHub form without waiting for your click (any cluster command)
+npm run report                        # open the last HTML report (screenshots of failures)
+npm run auth                          # sign in to Google again (also: do:auth, az:auth, aws:auth)
+PROFILE=mahesh npm run all            # another account: .env.mahesh + .env.mahesh.gcp (see below)
 ```
 
 Creating a cluster takes about 10–20 minutes on GCP, Azure and AWS, and 5–10 minutes on DigitalOcean. The terminal prints the run URL and every status change, and the test passes when the run succeeds.
