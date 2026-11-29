@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { doCfg, githubCfg } from '../lib/config';
+import { clusterCfg, doCfg, githubCfg } from '../lib/config';
 import { GitHubActions } from '../lib/github';
 import { expectValidCredentials, loadCredentials } from '../lib/do';
 
@@ -27,7 +27,7 @@ test(`${doCfg.action} DigitalOcean cluster "${doCfg.clusterName}" with the deplo
   const gh = new GitHubActions(page, githubCfg.repo);
   let runUrl = '';
 
-  await test.step(`Start deploy-kubernetes-cluster.yaml (provider digitalocean) in ${githubCfg.repo}`, async () => {
+  await test.step(`Start ${clusterCfg.workflowFile} (provider digitalocean) in ${githubCfg.repo}`, async () => {
     // Input ids from .github/workflows/deploy-kubernetes-cluster.yaml
     const inputs: Record<string, string> = {
       provider: 'digitalocean',
@@ -38,8 +38,8 @@ test(`${doCfg.action} DigitalOcean cluster "${doCfg.clusterName}" with the deplo
       do_secret_key: creds.spacesSecretKey!,
       do_cluster_region: doCfg.region,
     };
-    console.log('Starting deploy-kubernetes-cluster.yaml:');
-    runUrl = await gh.startWorkflow('deploy-kubernetes-cluster.yaml', inputs, ['do_token', 'do_access_key', 'do_secret_key'], {
+    console.log(`Starting ${clusterCfg.workflowFile}:`);
+    runUrl = await gh.startWorkflow(clusterCfg.workflowFile, inputs, ['do_token', 'do_access_key', 'do_secret_key'], {
       manual: githubCfg.manualForm,
       manualWaitMs: githubCfg.manualWaitMs,
       notes: [`Token and Spaces key are saved in ${doCfg.credentialsFile}`],

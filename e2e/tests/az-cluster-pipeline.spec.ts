@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { azCfg, githubCfg } from '../lib/config';
+import { azCfg, clusterCfg, githubCfg } from '../lib/config';
 import { GitHubActions } from '../lib/github';
 import { expectValidCredentials, loadCredentials } from '../lib/azure';
 
@@ -27,9 +27,9 @@ test(`${azCfg.action} AKS cluster "${azCfg.clusterName}" with the deploy pipelin
   const gh = new GitHubActions(page, githubCfg.repo);
   let runUrl = '';
 
-  await test.step(`Start deploy-kubernetes-cluster.yaml (provider azure) in ${githubCfg.repo}`, async () => {
-    // Input ids from .github/workflows/deploy-kubernetes-cluster.yaml (azure_resource_group left blank
-    // on purpose: the cluster then gets its own "<cluster_name>-rg").
+  await test.step(`Start ${clusterCfg.workflowFile} (provider azure) in ${githubCfg.repo}`, async () => {
+    // Input ids from .github/workflows/deploy-kubernetes-cluster.yaml. AZ_RESOURCE_GROUP empty = the
+    // pipeline creates "<cluster_name>-rg".
     const inputs: Record<string, string> = {
       provider: 'azure',
       action: azCfg.action,
@@ -40,9 +40,10 @@ test(`${azCfg.action} AKS cluster "${azCfg.clusterName}" with the deploy pipelin
       azure_client_secret: creds.clientSecret!,
       azure_storage_account: creds.storageAccount!,
       azure_location: azCfg.location,
+      ...(azCfg.resourceGroup ? { azure_resource_group: azCfg.resourceGroup } : {}),
     };
-    console.log('Starting deploy-kubernetes-cluster.yaml:');
-    runUrl = await gh.startWorkflow('deploy-kubernetes-cluster.yaml', inputs, ['azure_client_secret'], {
+    console.log(`Starting ${clusterCfg.workflowFile}:`);
+    runUrl = await gh.startWorkflow(clusterCfg.workflowFile, inputs, ['azure_client_secret'], {
       manual: githubCfg.manualForm,
       manualWaitMs: githubCfg.manualWaitMs,
       notes: [`Service principal and secret are saved in ${azCfg.credentialsFile}`],
@@ -59,7 +60,7 @@ test(`${azCfg.action} AKS cluster "${azCfg.clusterName}" with the deploy pipelin
 
   if (azCfg.action === 'apply') {
     console.log(
-      `\nCluster ready. Connect with:\n  az aks get-credentials --resource-group ${azCfg.clusterName}-rg --name ${azCfg.clusterName} --overwrite-existing\n  kubectl get nodes\n`,
+      `\nCluster ready. Connect with:\n  az aks get-credentials --resource-group ${azCfg.resourceGroup || `${azCfg.clusterName}-rg`} --name ${azCfg.clusterName} --overwrite-existing\n  kubectl get nodes\n`,
     );
   }
 });

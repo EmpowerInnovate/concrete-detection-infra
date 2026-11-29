@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { awsCfg, githubCfg } from '../lib/config';
+import { awsCfg, clusterCfg, githubCfg } from '../lib/config';
 import { GitHubActions } from '../lib/github';
 import { expectValidCredentials, loadCredentials } from '../lib/aws';
 
@@ -28,7 +28,7 @@ test(`${awsCfg.action} EKS cluster "${awsCfg.clusterName}" with the deploy pipel
   const gh = new GitHubActions(page, githubCfg.repo);
   let runUrl = '';
 
-  await test.step(`Start deploy-kubernetes-cluster.yaml (provider aws) in ${githubCfg.repo}`, async () => {
+  await test.step(`Start ${clusterCfg.workflowFile} (provider aws) in ${githubCfg.repo}`, async () => {
     // Input ids from .github/workflows/deploy-kubernetes-cluster.yaml
     const inputs: Record<string, string> = {
       provider: 'aws',
@@ -39,8 +39,8 @@ test(`${awsCfg.action} EKS cluster "${awsCfg.clusterName}" with the deploy pipel
       aws_region: region,
       aws_state_bucket: creds.stateBucket!,
     };
-    console.log('Starting deploy-kubernetes-cluster.yaml:');
-    runUrl = await gh.startWorkflow('deploy-kubernetes-cluster.yaml', inputs, ['aws_secret_access_key'], {
+    console.log(`Starting ${clusterCfg.workflowFile}:`);
+    runUrl = await gh.startWorkflow(clusterCfg.workflowFile, inputs, ['aws_secret_access_key'], {
       manual: githubCfg.manualForm,
       manualWaitMs: githubCfg.manualWaitMs,
       notes: [`Access key of "${creds.userName}" is saved in ${awsCfg.credentialsFile}`],

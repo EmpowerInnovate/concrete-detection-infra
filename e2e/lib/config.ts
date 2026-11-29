@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { OUTPUT_DIR } from './profile';
 
 function required(name: string): string {
   const value = process.env[name]?.trim();
@@ -73,7 +74,7 @@ export const cfg = {
   /** A key you already have for SA_ID (e.g. ~/Downloads/key.json), used instead of creating one. */
   saKeyFile: expandHome(process.env.SA_KEY_FILE),
   verifyWithGcloud: (process.env.VERIFY_WITH_GCLOUD ?? 'auto').toLowerCase(),
-  outputDir: path.join(__dirname, '..', 'output'),
+  outputDir: OUTPUT_DIR,
   /** Headed by default so you can see the browser and sign in when asked. */
   headless: flag('HEADLESS', false),
 };
@@ -196,7 +197,7 @@ export const doCfg = {
   /** Always create a new token / Spaces key, even if the saved ones still work. */
   newCredentials: flag('DO_NEW_CREDENTIALS', false),
   /** Saved token + Spaces key (gitignored with output/). */
-  credentialsFile: path.join(__dirname, '..', 'output', 'do-credentials.json'),
+  credentialsFile: path.join(OUTPUT_DIR, 'do-credentials.json'),
   waitForRun: flag('WAIT_FOR_CLUSTER', true),
   timeoutMs: Number(process.env.CLUSTER_TIMEOUT_MIN || 45) * 60_000,
   /** How long to wait for you, if the control panel needs a hand (minutes). */
@@ -226,12 +227,14 @@ export const azCfg = {
   secretExpiry: process.env.AZ_SECRET_EXPIRY?.trim() || '180 days',
   clusterName: process.env.AZ_CLUSTER_NAME?.trim() || 'crack-detection-cluster',
   location: process.env.AZ_LOCATION?.trim() || 'eastus',
+  /** Resource group for the AKS cluster. Empty = the pipeline creates "<cluster_name>-rg". */
+  resourceGroup: process.env.AZ_RESOURCE_GROUP?.trim() || '',
   /** Terraform state storage account (3-24 lowercase letters/digits, globally unique). The pipeline
    *  creates it with its resource group and tfstate container if missing. Empty = derived from the subscription. */
   storageAccount: process.env.AZ_STORAGE_ACCOUNT?.trim() || '',
   /** Always create a new client secret, even if the saved one still works. */
   newSecret: flag('AZ_NEW_SECRET', false),
-  credentialsFile: path.join(__dirname, '..', 'output', 'azure-credentials.json'),
+  credentialsFile: path.join(OUTPUT_DIR, 'azure-credentials.json'),
   waitForRun: flag('WAIT_FOR_CLUSTER', true),
   timeoutMs: Number(process.env.CLUSTER_TIMEOUT_MIN || 45) * 60_000,
   /** How long to wait for you if the Portal needs a hand (minutes). */
@@ -257,7 +260,7 @@ export const awsCfg = {
   stateBucket: process.env.AWS_STATE_BUCKET?.trim() || '',
   /** Always create a new access key, even if the saved one still works. */
   newKey: flag('AWS_NEW_KEY', false),
-  credentialsFile: path.join(__dirname, '..', 'output', 'aws-credentials.json'),
+  credentialsFile: path.join(OUTPUT_DIR, 'aws-credentials.json'),
   waitForRun: flag('WAIT_FOR_CLUSTER', true),
   timeoutMs: Number(process.env.CLUSTER_TIMEOUT_MIN || 45) * 60_000,
   /** How long to wait for you if the console needs a hand (minutes). */

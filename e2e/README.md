@@ -139,6 +139,38 @@ npm run aws:cluster:destroy
 
 Creating a cluster takes about 10–20 minutes on GCP, Azure and AWS, and 5–10 minutes on DigitalOcean. The terminal prints the run URL and every status change, and the test passes when the run succeeds.
 
+### Several accounts (profiles)
+
+To run the same flow for more than one account (another Google account, another GCP project, another cloud account), give each one a **profile**. A profile has its own settings file, its own sign-ins and its own keys, so accounts never overwrite each other:
+
+| | Without a profile | With `PROFILE=mahesh` |
+| --- | --- | --- |
+| Settings | `.env` | `.env.mahesh` |
+| Cloud sign-ins (Google, DigitalOcean, Azure, AWS) | `.auth/` | `.auth/mahesh/` |
+| Keys and credentials | `output/` | `output/mahesh/` |
+| Report and failure screenshots | `playwright-report/`, `test-results/` | `playwright-report/mahesh/`, `test-results/mahesh/` |
+
+The GitHub session is shared, since every profile uses the same repository and pipeline.
+
+```bash
+cp .env.example .env.mahesh        # then set GCP_PROJECT_ID, SA_ID, GCP_ACCOUNT_NAME, ... for that account
+PROFILE=mahesh npm run main-sa     # sign in with that Google account when asked
+PROFILE=mahesh npm run all
+PROFILE=mahesh npm run cluster:destroy
+```
+
+Every `npm run` command works with `PROFILE=...` in front, for all clouds (e.g. `PROFILE=client2 npm run aws:all`). Set `PROFILE` in the shell, not inside the `.env` file. `.env.<profile>` files are gitignored.
+
+**Checking that it works for an account.** For each profile:
+
+1. `PROFILE=<p> npm run main-sa`: passes, and `output/<p>/<SA_ID>-key.json.b64` exists.
+2. `PROFILE=<p> npm run all`: passes, and the GitHub run is green. The tests themselves check the roles on the IAM page and that the key decodes to the right account and project.
+3. Run `PROFILE=<p> npm run all` **again**: it should say *already exists … using it* and *Reusing key …*, start no Setup pipeline and create no new key. This shows nothing is created twice.
+4. Connect: `gcloud container clusters get-credentials <cluster> --zone <zone> --project <project>` then `kubectl get nodes`.
+5. `PROFILE=<p> npm run cluster:destroy` when you're done.
+
+If two profiles use the **same GCP project**, give them different `CLUSTER_NAME`s. If your local `gcloud` is signed in as an account that can't see a profile's project, the test just uses the Console; set `VERIFY_WITH_GCLOUD=false` in that `.env.<p>` to skip `gcloud` entirely.
+
 ## 5. All npm commands
 
 Run them from the `e2e/` folder.
@@ -319,7 +351,9 @@ To let the test submit the form itself, use `GITHUB_FORM=auto`.
 
 ## 11. Settings (`.env`)
 
-Copy `.env.example` to `.env`. Settings in front of a command (`NAME=value npm run ...`) override `.env`.
+Copy `.env.example` to `.env`. **Every setting is listed there with its value**, so cluster names, regions, account names and so on are all changed in one place. If your `.env` is older and lacks some settings, the run prints a `Note:` naming them and uses the built-in defaults (the same values as in `.env.example`). Settings in front of a command (`NAME=value npm run ...`) override `.env`.
+
+The command switches (`CLUSTER`, `CLUSTER_ACTION`, `APP_SA`, `FULL_FLOW`, `DO…`/`AZ…`/`AWS…` switches, `*_ONLY`, `PROFILE`) are set by the npm commands and **must not** be in a `.env` file: there they would apply to every command (e.g. `CLUSTER_ACTION=destroy` would turn `npm run all` into a delete), so the run stops with an error if a `.env` file sets them.
 
 ### GCP
 
@@ -371,6 +405,7 @@ Copy `.env.example` to `.env`. Settings in front of a command (`NAME=value npm r
 | `AZ_SECRET_EXPIRY` | `180 days` | Client secret expiry as offered in the Portal |
 | `AZ_CLUSTER_NAME` | `crack-detection-cluster` | AKS cluster name |
 | `AZ_LOCATION` | `eastus` | Azure region |
+| `AZ_RESOURCE_GROUP` | empty = `<AZ_CLUSTER_NAME>-rg` | Resource group for the AKS cluster |
 | `AZ_STORAGE_ACCOUNT` | `cracktf` + 12 characters of the subscription ID | Terraform state storage account |
 | `AZ_NEW_SECRET` | `false` | Always create a new client secret |
 | `AZ_MANUAL_WAIT_MIN` | `10` | How long to wait if the Portal needs a hand |
@@ -395,7 +430,10 @@ Copy `.env.example` to `.env`. Settings in front of a command (`NAME=value npm r
 | `GITHUB_FORM_WAIT_MIN` | `20` | How long to wait for your click |
 | `WAIT_FOR_CLUSTER` | `true` | Follow the run until it finishes |
 | `CLUSTER_TIMEOUT_MIN` | `45` | How long to follow the run |
-| `CLUSTER_ACTION` | `apply` | Set by the `…:destroy` commands |
+| `CLUSTER_ACTION` | `apply` | Set by the `…:destroy` commands (not in `.env`) |
+| `CLUSTER_WORKFLOW_FILE` | `deploy-kubernetes-cluster.yaml` | Pipeline that creates/deletes the clusters (all clouds) |
+| `SA_WORKFLOW_FILE` | `setup-gcp-service-account.yaml` | Pipeline that creates the GCP target account |
+| `APP_SA_TIMEOUT_MIN` | `15` | How long to follow the Setup GCP Service Account run |
 | `HEADLESS` | `false` | Run without a visible browser |
 
 ## 12. Files the tests create
@@ -440,6 +478,7 @@ e2e/
 ├── .env.example                      settings template (copy to .env)
 ├── playwright.config.ts              test projects: setup, gcp-console, app-sa, cluster, do-console, do-cluster, az-portal, az-cluster, aws-console, aws-cluster
 ├── package.json                      npm commands (section 5)
+│   (lib/profile.ts: PROFILE=<name> -> .env.<name>, .auth/<name>/, output/<name>/)
 ├── lib/
 │   ├── config.ts                     all settings from .env
 │   ├── signin.ts                     "ACTION NEEDED" sign-in for Google, GitHub, DigitalOcean, Azure, AWS

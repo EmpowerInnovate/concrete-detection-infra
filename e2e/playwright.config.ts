@@ -3,8 +3,40 @@ import fs from 'node:fs';
 import path from 'node:path';
 import dotenv from 'dotenv';
 import { AUTH_FILE, AWS_AUTH_FILE, AZ_AUTH_FILE, DO_AUTH_FILE, GITHUB_AUTH_FILE } from './lib/paths';
+import { ENV_FILE, PROFILE } from './lib/profile';
 
-dotenv.config({ path: path.join(__dirname, '.env') });
+// .env, or .env.<profile> with PROFILE=<profile> (see lib/profile.ts).
+dotenv.config({ path: ENV_FILE });
+
+// Switches the npm commands set themselves. In a .env file they would apply to EVERY command
+// (e.g. CLUSTER_ACTION=destroy would turn `npm run all` into a delete), so they are refused there.
+const COMMAND_SWITCHES = [
+  'CLUSTER', 'APP_SA', 'FULL_FLOW', 'CLUSTER_ACTION', 'FORCE_AUTH', 'PROFILE',
+  'DO', 'DO_CLUSTER', 'DO_FULL_FLOW', 'DO_ONLY', 'AZ', 'AZ_CLUSTER', 'AZ_FULL_FLOW', 'AZ_ONLY',
+  'AWS', 'AWS_CLUSTER', 'AWS_FULL_FLOW', 'AWS_ONLY',
+];
+const fileSettings = fs.existsSync(ENV_FILE) ? dotenv.parse(fs.readFileSync(ENV_FILE)) : {};
+const misplaced = COMMAND_SWITCHES.filter((k) => k in fileSettings);
+if (misplaced.length) {
+  throw new Error(
+    `${path.basename(ENV_FILE)} sets ${misplaced.join(', ')} - these are set by the npm commands ` +
+      `(e.g. npm run cluster:destroy sets CLUSTER_ACTION=destroy). Remove them from ${path.basename(ENV_FILE)}.`,
+  );
+}
+// Settings from .env.example that this .env file doesn't have yet: they use the built-in default.
+if (!process.env.E2E_SETTINGS_CHECKED) {
+  process.env.E2E_SETTINGS_CHECKED = '1';
+  const template = path.join(__dirname, '.env.example');
+  const known = fs.existsSync(template) ? Object.keys(dotenv.parse(fs.readFileSync(template))) : [];
+  const missing = known.filter((k) => !(k in fileSettings));
+  if (fs.existsSync(ENV_FILE) && missing.length) {
+    console.log(`Note: ${path.basename(ENV_FILE)} doesn't set ${missing.join(', ')} - using the built-in defaults (the values shown in .env.example).`);
+  }
+}
+if (PROFILE && !process.env.E2E_PROFILE_SHOWN) {
+  process.env.E2E_PROFILE_SHOWN = '1';
+  console.log(`Profile: ${PROFILE} (${path.basename(ENV_FILE)}, .auth/${PROFILE}/, output/${PROFILE}/)`);
+}
 
 // One run ID shared by the main process and every worker, so all tests use the
 // same generated service-account ID.
@@ -27,7 +59,8 @@ export default defineConfig({
   // The GCP Console is slow (the IAM page alone can spin for minutes), so allow 15 min per test.
   timeout: 15 * 60_000,
   expect: { timeout: 30_000 },
-  reporter: [['list'], ['html', { open: 'never' }]],
+  reporter: [['list'], ['html', { open: 'never', outputFolder: PROFILE ? `playwright-report/${PROFILE}` : 'playwright-report' }]],
+  outputDir: PROFILE ? `test-results/${PROFILE}` : 'test-results',
 
   use: {
     headless,
