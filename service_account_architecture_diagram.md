@@ -117,3 +117,17 @@ Created dynamically (e.g., `crack-detection-1`, `crack-detection-3`) and used by
 | **Container Registry Service Agent** | `roles/containerregistry.ServiceAgent` | Allows storing, pulling, and pushing Docker container images. |
 | **Kubernetes Engine Service Agent** | `roles/container.serviceAgent` | Allows GKE control plane operations to manage Kubernetes cluster nodes and workloads. |
 | **Storage Admin** | `roles/storage.admin` | Full control over Google Cloud Storage (GCS) buckets used for Terraform backend state files. |
+
+---
+
+## 4. Automated with Playwright (`e2e/`)
+
+The two levels above are automated by the Playwright tests in [`e2e/`](e2e/README.md), as **two separate commands** (run from `e2e/`):
+
+| Command | Level | What it does |
+| :--- | :--- | :--- |
+| `npm run main-sa` | **Level 1** (run once) | In the GCP Console: creates or reuses the **Main Admin Service Account** (`SA_ID` in `e2e/.env`), checks its 5 admin roles and grants any missing ones, downloads its JSON key and writes the single-line base64 (`e2e/output/<SA_ID>-key.json.b64`). |
+| `npm run all` | **Level 2 + 3** | Reuses the **Target Deployment Service Account** (`APP_SA_NAME`, default `crack-detection-1`) if it already has its 4 roles; otherwise starts **Setup GCP Service Account** with the main admin key, which creates it and binds the roles. Checks the 4 roles on the IAM page, downloads the target key as single-line base64, then starts **Deploy Kubernetes Cluster** with **the target key** and follows it until the GKE cluster is ready. |
+| `npm run cluster:destroy` | Level 3 | Deletes the GKE cluster with the same pipeline (`action = destroy`), using the target key. |
+
+Nothing is created twice: existing accounts, roles and still-active keys are reused. You sign in to Google and GitHub yourself when the terminal says **ACTION NEEDED**, and the test pre-fills each GitHub **Run workflow** form and waits for your click. Details: [e2e/README.md](e2e/README.md), section 6.

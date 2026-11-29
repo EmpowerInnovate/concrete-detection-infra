@@ -24,3 +24,16 @@ This Terraform configuration sets up the GKE cluster and related resources for t
 
 - `cluster_name`: The name of the created GKE cluster
 - `kubectl_config`: The command to configure kubectl to connect to the cluster
+
+## Automated with Playwright
+
+Instead of the manual steps, the tests in [`e2e/`](../e2e/README.md) do everything up to a running cluster (run from `e2e/`):
+
+```bash
+npm run main-sa           # once: main admin service account + 5 roles -> JSON key -> single-line base64
+npm run all               # target service account (crack-detection-1) + 4 roles -> its key -> GKE cluster
+npm run cluster:destroy   # delete the GKE cluster
+```
+
+The cluster is created by the **Deploy Kubernetes Cluster** pipeline with the target service account's key, as described in [service_account_architecture_diagram.md](../service_account_architecture_diagram.md).
+

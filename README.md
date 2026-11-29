@@ -4,7 +4,7 @@ This repository contains the Infrastructure-as-Code (IaC) workflows and Terrafor
 
 For a detailed visual mapping of the IAM role hierarchy and architecture for GCP, refer to the [Service Account Architecture Diagram](service_account_architecture_diagram.md).
 
-> **Automated (Playwright):** [`e2e/`](e2e/README.md) does the manual GCP Console, DigitalOcean, Azure Portal and AWS Console steps (service account, roles, key; API token, Spaces key; service principal, secret, roles; IAM user, policies, access key) in a real browser, then starts **Deploy Kubernetes Cluster** and follows it. GCP: `cd e2e && npm run all`; DigitalOcean: `cd e2e && npm run do:all`; Azure: `cd e2e && npm run az:all`; AWS: `cd e2e && npm run aws:all`. See [e2e/README.md](e2e/README.md).
+> **Automated (Playwright):** [`e2e/`](e2e/README.md) does the manual GCP Console, DigitalOcean, Azure Portal and AWS Console steps (service account, roles, key; API token, Spaces key; service principal, secret, roles; IAM user, policies, access key) in a real browser, then starts **Deploy Kubernetes Cluster** and follows it. GCP: `cd e2e && npm run main-sa` (main admin SA, once) then `npm run all` (target SA + cluster, see [the architecture diagram](service_account_architecture_diagram.md#4-automated-with-playwright-e2e)); DigitalOcean: `cd e2e && npm run do:all`; Azure: `cd e2e && npm run az:all`; AWS: `cd e2e && npm run aws:all`. See [e2e/README.md](e2e/README.md).
 
 ---
 
@@ -51,6 +51,9 @@ Deploying the infrastructure is done in two phases using Gitea / GitHub Actions 
 ### Phase 1: Service Account & Cloud Credentials Provisioning
 
 #### Option A: Google Cloud (GCP)
+
+> **Automated:** `cd e2e && npm run main-sa` creates the main admin service account and its base64 key; `npm run all` then runs the steps below (Setup GCP Service Account → target SA key → cluster) for you. See [section 4 of the architecture diagram](service_account_architecture_diagram.md#4-automated-with-playwright-e2e).
+
 1. Navigate to the **Actions** tab in the Gitea/GitHub interface.
 2. Select the **`Setup GCP Service Account`** workflow.
 3. Click **Run workflow** and fill in the parameters:
