@@ -21,26 +21,16 @@ const flag = (name: string, fallback: boolean) => {
 };
 
 /**
- * Roles the admin service account needs (ConcreteDetectionFromScratch.md, step 2).
- * `name` is the title shown in the Console role picker; `id` is the IAM role ID used for gcloud checks.
+ * Roles of the ONE service account the cluster pipeline uses (created by npm run main-sa in the
+ * Console): enough to create/delete the GKE cluster with Terraform and to deploy the app - no Owner,
+ * no Service Account Admin / Key Admin. `name` is the title in the Console role picker; `id` the IAM role.
  */
 export const REQUIRED_ROLES = [
-  { name: 'Owner', id: 'roles/owner' },
-  { name: 'Service Usage Admin', id: 'roles/serviceusage.serviceUsageAdmin' },
-  { name: 'Project IAM Admin', id: 'roles/resourcemanager.projectIamAdmin' },
-  { name: 'Service Account Admin', id: 'roles/iam.serviceAccountAdmin' },
-  { name: 'Service Account Key Admin', id: 'roles/iam.serviceAccountKeyAdmin' },
-] as const;
-
-/**
- * Roles of the target deployment service account (service_account_architecture_diagram.md, Level 2).
- * The "Setup GCP Service Account" pipeline binds them (gcp-service-account/main.tf); the test checks them.
- */
-export const TARGET_ROLES = [
-  { name: 'Compute Engine Service Agent', id: 'roles/compute.serviceAgent' },
-  { name: 'Container Registry Service Agent', id: 'roles/containerregistry.ServiceAgent' },
-  { name: 'Kubernetes Engine Service Agent', id: 'roles/container.serviceAgent' },
+  { name: 'Kubernetes Engine Admin', id: 'roles/container.admin' },
+  { name: 'Compute Admin', id: 'roles/compute.admin' },
+  { name: 'Service Account User', id: 'roles/iam.serviceAccountUser' },
   { name: 'Storage Admin', id: 'roles/storage.admin' },
+  { name: 'DNS Administrator', id: 'roles/dns.admin' },
 ] as const;
 
 const runId = process.env.E2E_RUN_ID ?? Date.now().toString(36);
@@ -70,15 +60,20 @@ export const cfg = {
    */
   cleanup: flag('CLEANUP', !explicitSaId),
   /** Always create a new key, even if a still-active key is already available. */
-  newKey: flag('NEW_KEY', false),
+  newKey: flag('NEW_KEY', true),
+  /** After a new key works, delete the older keys this test created for the account (never others). */
+  deleteOldKeys: flag('DELETE_OLD_KEYS', true),
   /** A key you already have for SA_ID (e.g. ~/Downloads/key.json), used instead of creating one. */
   saKeyFile: expandHome(process.env.SA_KEY_FILE),
   verifyWithGcloud: (process.env.VERIFY_WITH_GCLOUD ?? 'auto').toLowerCase(),
   outputDir: OUTPUT_DIR,
   /** Headed by default so you can see the browser and sign in when asked. */
   headless: flag('HEADLESS', false),
-  /** APIs that must be on before anything else works (enabled in the Console by npm run main-sa). */
-  requiredApis: (process.env.GCP_REQUIRED_APIS?.trim() || 'iam.googleapis.com,cloudresourcemanager.googleapis.com,serviceusage.googleapis.com')
+  /**
+   * APIs npm run main-sa turns on in the Console (a new project has them off): IAM for the account,
+   * Compute/Kubernetes Engine/Container Registry/Storage for the cluster, Cloud DNS for the app.
+   */
+  requiredApis: (process.env.GCP_REQUIRED_APIS?.trim() || 'iam.googleapis.com,cloudresourcemanager.googleapis.com,serviceusage.googleapis.com,compute.googleapis.com,container.googleapis.com,containerregistry.googleapis.com,storage.googleapis.com,dns.googleapis.com')
     .split(',').map((a) => a.trim()).filter(Boolean),
   /** Create the Terraform state bucket (GCP_BACKEND_BUCKET) if it doesn't exist (npm run main-sa). */
   createBackendBucket: flag('CREATE_BACKEND_BUCKET', true),
@@ -112,7 +107,7 @@ const backendBucket = process.env.GCP_BACKEND_BUCKET?.trim() || 'crack-detection
 
 export const githubCfg = {
   /** GitHub sign-in is only needed when a pipeline runs. */
-  needed: process.env.CLUSTER === '1' || process.env.APP_SA === '1' || process.env.DO_CLUSTER === '1' || process.env.AZ_CLUSTER === '1' || process.env.AWS_CLUSTER === '1',
+  needed: process.env.CLUSTER === '1' || process.env.DO_CLUSTER === '1' || process.env.AZ_CLUSTER === '1' || process.env.AWS_CLUSTER === '1',
   repo: process.env.GITHUB_REPO?.trim() || 'EmpowerInnovate/concrete-detection-infra',
   /**
    * manual (default): the test opens the "Run workflow" form, pre-fills it, and waits for YOU to
@@ -125,24 +120,6 @@ export const githubCfg = {
   backendBucket,
 };
 
-/**
- * Level 2 of service_account_architecture_diagram.md: "Setup GCP Service Account"
- * (setup-gcp-service-account.yaml) runs with the main admin key and creates the target deployment
- * service account (e.g. crack-detection-1) with TARGET_ROLES. The test then downloads its key, and the
- * cluster pipeline uses that key (not the admin one).
- */
-export const appSaCfg = {
-  enabled: process.env.APP_SA === '1',
-  workflowFile: process.env.SA_WORKFLOW_FILE?.trim() || 'setup-gcp-service-account.yaml',
-  name: process.env.APP_SA_NAME?.trim() || 'crack-detection-1',
-  region: process.env.GCP_REGION?.trim() || 'us-central1',
-  /** A key you already have for the app account, used instead of creating one. */
-  keyFile: expandHome(process.env.APP_SA_KEY_FILE),
-  /** Run the setup pipeline even when the app account already exists. */
-  forcePipeline: flag('FORCE_APP_SA_PIPELINE', false),
-  timeoutMs: Number(process.env.APP_SA_TIMEOUT_MIN || 15) * 60_000,
-};
-
 /** Settings for tests/gke-cluster-pipeline.spec.ts. Only read when that test runs. */
 export const clusterCfg = {
   /** Set by `npm run cluster` / `npm run all`; without it the cluster test is skipped. */
@@ -151,14 +128,6 @@ export const clusterCfg = {
   action: process.env.CLUSTER_ACTION?.trim() || 'apply',
   clusterName: process.env.CLUSTER_NAME?.trim() || 'crack-detection-cluster',
   zone: process.env.GCP_CLUSTER_ZONE?.trim() || 'us-central1-a',
-  /**
-   * Whose key the pipeline gets:
-   *   app   - the target deployment account created by "Setup GCP Service Account" (APP_SA_NAME), default
-   *   admin - the main admin account from SA_ID (npm run all:admin)
-   */
-  keyFrom: (process.env.PIPELINE_SA?.trim().toLowerCase() || 'app') as
-    | 'admin'
-    | 'app',
   /** Wait for the run to finish and fail the test unless it succeeds. */
   waitForRun: flag('WAIT_FOR_CLUSTER', true),
   timeoutMs: Number(process.env.CLUSTER_TIMEOUT_MIN || 45) * 60_000,

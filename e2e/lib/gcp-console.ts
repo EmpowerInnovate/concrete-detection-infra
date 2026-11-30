@@ -409,6 +409,29 @@ export class GcpConsole {
     return 'unknown';
   }
 
+  /**
+   * Keys tab: delete one key (trash/delete button on its row -> confirm). Returns true once the row is
+   * gone after a reload. Best effort: the caller only warns when it couldn't.
+   */
+  async deleteKey(keyId: string): Promise<boolean> {
+    const row = this.keyRow(keyId).first();
+    if (!(await row.isVisible({ timeout: 10_000 }).catch(() => false))) {
+      await this.reloadKeysTab();
+      if (!(await row.isVisible({ timeout: 15_000 }).catch(() => false))) return true; // already gone
+    }
+    const del = row.getByRole('button', { name: /delete/i }).first();
+    if (!(await del.isVisible({ timeout: 5_000 }).catch(() => false))) return false;
+    await del.click();
+    const dialog = this.page.getByRole('dialog').filter({ hasText: /delete/i }).last();
+    await dialog.getByRole('button', { name: /^delete$/i }).click({ timeout: 15_000 }).catch(() => {});
+    for (let i = 0; i < 6; i++) {
+      await this.page.waitForTimeout(5_000);
+      await this.reloadKeysTab();
+      if (!(await row.isVisible({ timeout: 10_000 }).catch(() => false))) return true;
+    }
+    return false;
+  }
+
   keyRow(keyId: string): Locator {
     return this.tableRows.filter({ hasText: keyId });
   }

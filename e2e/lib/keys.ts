@@ -41,7 +41,7 @@ export function expectValidKey(key: ServiceAccountKey, email: string) {
  *
  * Google only lets you download a key when it is created; an old key can't be downloaded again.
  * So an "old key" means a key file you still have. In order:
- *   1. `explicitFile` (SA_KEY_FILE / APP_SA_KEY_FILE), if set
+ *   1. `explicitFile` (SA_KEY_FILE, only with NEW_KEY=false), if set
  *   2. output/<account>-key.json from an earlier run
  * A file is used only if it belongs to this account and the key is still active in the Console.
  * Otherwise (or with NEW_KEY=true) a new key is created and downloaded.
@@ -67,7 +67,7 @@ export async function createOrReuseJsonKey(gcp: GcpConsole, accountId: string, e
 
   let source = 'new' as KeySource;
   if (cfg.newKey) {
-    console.log('NEW_KEY=true - creating a new key.');
+    console.log('Creating a new key (NEW_KEY=true, the default); older keys this test made are deleted afterwards.');
   } else {
     const candidates: [string | undefined, KeySource][] = [
       [explicitFile, 'existing file'],
@@ -100,6 +100,12 @@ export async function createOrReuseJsonKey(gcp: GcpConsole, accountId: string, e
     }
     if (source === 'new') console.log(`No usable key for ${email} on disk - creating a new one.`);
   }
+
+  // Keys this test made earlier for the account (only those are ever deleted - never keys made by hand).
+  const historyFile = `${files.json}.history.json`;
+  const history = new Set<string>(fs.existsSync(historyFile) ? JSON.parse(fs.readFileSync(historyFile, 'utf8')) : []);
+  const previous = fs.existsSync(files.json) ? readKey(files.json) : undefined;
+  if (previous?.key.client_email === email && previous.key.private_key_id) history.add(previous.key.private_key_id);
 
   if (source === 'new') {
     await test.step('Keys tab: Add key → Create new key → JSON → Create', async () => {
@@ -141,6 +147,22 @@ export async function createOrReuseJsonKey(gcp: GcpConsole, accountId: string, e
       await expect.poll(() => gcloud.userManagedKeyIds(email), { timeout: 60_000 }).toContain(key.private_key_id);
     });
   }
+
+  // Remember this key, and delete the older ones this test made (the new one works, see above).
+  history.add(key.private_key_id);
+  if (cfg.deleteOldKeys && source === 'new') {
+    await test.step('Delete the older keys this test created', async () => {
+      for (const old of [...history].filter((id) => id !== key.private_key_id)) {
+        if (await gcp.deleteKey(old)) {
+          history.delete(old);
+          console.log(`  Deleted old key ${old}.`);
+        } else {
+          console.warn(`  Could not delete old key ${old} - delete it on the account's Keys tab (it is tried again next run).`);
+        }
+      }
+    });
+  }
+  fs.writeFileSync(historyFile, JSON.stringify([...history], null, 2) + '\n', { mode: 0o600 });
 
   await test.step('Write single-line base64 copy for the workflow input', async () => {
     const b64 = toSingleLineBase64(raw);

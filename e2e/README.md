@@ -4,7 +4,7 @@ These Playwright tests do the **manual steps** for this repo in a real Chrome wi
 
 | Cloud | What the tests do for you | Then |
 | --- | --- | --- |
-| **GCP (GKE)** | As in [`service_account_architecture_diagram.md`](../service_account_architecture_diagram.md): **main admin service account** with its 5 roles + key (separate step), then the **Setup GCP Service Account** pipeline creates the **target deployment account** (`crack-detection-1`) with its 4 roles, and the test downloads its key as single-line base64 | Start **Deploy Kubernetes Cluster** with `provider = gcp` and the target account's key, and follow the run |
+| **GCP (GKE)** | In the GCP Console: turn on the APIs, create or reuse **one** cluster service account with Kubernetes Engine Admin, Compute Admin, Service Account User, Storage Admin and DNS Administrator, create a **new JSON key every run** (older test-made keys deleted), encode it as single-line base64, and create the state bucket if missing | Start **Deploy Kubernetes Cluster** with `provider = gcp` and that key filled in, and follow the run |
 | **DigitalOcean (DOKS)** | In the DigitalOcean control panel: create or reuse an API token and a Spaces access key | Start **Deploy Kubernetes Cluster** with `provider = digitalocean` and follow the run |
 | **Azure (AKS)** | In the Azure Portal: create or reuse the app registration (service principal), create a client secret, and give it **Contributor** + **User Access Administrator** on the subscription | Start **Deploy Kubernetes Cluster** with `provider = azure` and follow the run |
 | **AWS (EKS)** | In the AWS Console: create or reuse the deployer IAM user, give it **PowerUserAccess** + **IAMFullAccess**, and create an access key | Start **Deploy Kubernetes Cluster** with `provider = aws` and follow the run |
@@ -71,9 +71,8 @@ GITHUB_REPO=EmpowerInnovate/concrete-detection-infra
 
 # .env.gcp
 GCP_PROJECT_ID=concrete-detection-8
-SA_ID=empowerinnovate-sa-1
-SA_DISPLAY_NAME=empowerinnovate-sa-1
-APP_SA_NAME=crack-detection-1
+SA_ID=crack-detection-deployer
+SA_DISPLAY_NAME=crack-detection-deployer
 GCP_ACCOUNT_NAME=empowerinnovate
 GCP_BACKEND_BUCKET=crack-detection-terraform-1
 CLUSTER_NAME=crack-detection-cluster
@@ -124,29 +123,22 @@ cp -n .env.aws.example .env.aws
 
 ### GCP (GKE)
 
-Set in `.env.gcp`: `GCP_PROJECT_ID`, `SA_ID` (main admin account), `APP_SA_NAME` (cluster account), `GCP_BACKEND_BUCKET`, `CLUSTER_NAME`, `GCP_CLUSTER_ZONE`.
+Set in `.env.gcp`: `GCP_PROJECT_ID`, `SA_ID` (the cluster service account, e.g. `crack-detection-deployer`), `GCP_BACKEND_BUCKET`, `CLUSTER_NAME`, `GCP_CLUSTER_ZONE`.
 
 ```bash
-# 1. Once per project: APIs on -> main admin SA + 5 roles -> JSON key -> base64 -> state bucket
-npm run main-sa
-
-# 2. Target SA (Setup GCP Service Account pipeline) + 4 roles -> its key -> GKE cluster
+# Everything in one go: APIs on -> cluster SA + 5 roles -> NEW JSON key -> base64 -> state bucket -> cluster pipeline
 npm run all
+
+# ...or in two separate commands
+npm run main-sa             # APIs + cluster SA + roles + new key (older test keys deleted) + base64 + state bucket
+npm run cluster             # cluster pipeline; the key from main-sa is filled in automatically
 
 # Connect
 gcloud container clusters get-credentials <CLUSTER_NAME> --zone <GCP_CLUSTER_ZONE> --project <GCP_PROJECT_ID>
 kubectl get nodes
 
-# Delete the cluster (the service accounts, keys and bucket stay)
+# Delete the cluster (the service account and the bucket stay)
 npm run cluster:destroy
-```
-
-Only parts of it:
-
-```bash
-npm run app-sa              # target SA + roles + key, no cluster
-npm run cluster             # cluster only, with the target key already in output/
-NEW_KEY=true npm run main-sa  # force a new main admin key
 ```
 
 ### DigitalOcean (DOKS)
@@ -270,12 +262,10 @@ Run them from the `e2e/` folder.
 
 | Command | What it does | Starts a pipeline? |
 | --- | --- | --- |
-| `npm run main-sa` | **Level 1 (separate step):** main admin service account `SA_ID` + its 5 roles → JSON key + single-line base64. Run it once; later runs reuse everything. | no |
-| `npm run all` | **Levels 2 + 3:** **Setup GCP Service Account** (with the main admin key) → target account `crack-detection-1` + its 4 roles → its JSON key + base64 → **Deploy Kubernetes Cluster** (`provider = gcp`, `action = apply`) with **the target key** → follows the run. Needs `npm run main-sa` first. | yes (1–2) |
-| `npm run app-sa` | Only Level 2: target account + roles + its key, no cluster | yes |
-| `npm run cluster` | Only the cluster pipeline (`apply`), with the target key already in `output/` | yes |
-| `npm run cluster:destroy` | Only the pipeline with `action = destroy`, which **deletes the GKE cluster** (target key) | yes |
-| `npm run all:admin` | Old shortcut: main admin SA + key → cluster pipeline **with the admin key** (no target account) | yes |
+| `npm run main-sa` | In the GCP Console: required APIs on → cluster service account `SA_ID` + its 5 roles → **new** JSON key + single-line base64 (older keys this test made are deleted) → state bucket | no |
+| `npm run all` | `main-sa`, then **Deploy Kubernetes Cluster** (`provider = gcp`, `action = apply`) with that new key filled in → follows the run | yes |
+| `npm run cluster` | Only the cluster pipeline (`apply`), with the key already in `output/` | yes |
+| `npm run cluster:destroy` | Only the pipeline with `action = destroy`, which **deletes the GKE cluster** | yes |
 | `npm run sa`, `npm test` | Same as `npm run main-sa`. With `SA_ID` unset, `npm test` uses a throw-away account that's deleted afterwards. | no |
 | `npm run auth` | Sign in to Google again (`CLUSTER=1 npm run auth` also signs in to GitHub again) | no |
 
@@ -334,36 +324,30 @@ GITHUB_FORM=auto npm run cluster                  # submit the GitHub form witho
 
 ## 6. GCP flow in detail
 
-The flow follows [`service_account_architecture_diagram.md`](../service_account_architecture_diagram.md):
+One service account does everything: it is created in the Console (as you), and its key is what **Deploy Kubernetes Cluster** (and the app deploy) uses. There is no separate admin account and no **Setup GCP Service Account** step. See [`service_account_architecture_diagram.md`](../service_account_architecture_diagram.md).
 
-| Level | Account | Roles | Created by | Used by |
-| --- | --- | --- | --- | --- |
-| 1 | **Main admin SA** (`SA_ID`, e.g. `empowerinnovate-sa-2`) | Owner, Project IAM Admin, Service Account Admin, Service Account Key Admin, Service Usage Admin | `npm run main-sa` (GCP Console) | **Setup GCP Service Account** |
-| 2 | **Target deployment SA** (`APP_SA_NAME`, default `crack-detection-1`) | Compute Engine Service Agent, Container Registry Service Agent, Kubernetes Engine Service Agent, Storage Admin | **Setup GCP Service Account** pipeline (Terraform), started by `npm run all` | **Deploy Kubernetes Cluster** |
-| 3 | GKE cluster, state bucket, images, Helm apps | — | **Deploy Kubernetes Cluster** with the target key | — |
+| Role | Why |
+| --- | --- |
+| Kubernetes Engine Admin (`roles/container.admin`) | create/delete the GKE cluster; Helm installs and ClusterRoles for the app |
+| Compute Admin (`roles/compute.admin`) | node VMs, network, firewall, static IP, load balancer |
+| Service Account User (`roles/iam.serviceAccountUser`) | let the nodes run as the compute service account |
+| Storage Admin (`roles/storage.admin`) | Terraform state bucket |
+| DNS Administrator (`roles/dns.admin`) | DNS zone and records for the app |
 
-### Step 1: `npm run main-sa` (main admin service account, separate)
-
-| # | Test | What happens |
-| --- | --- | --- |
-| 1 | `auth.setup.ts` | Checks the Google session, and asks you to sign in if needed |
-| 2 | `gcp-service-account.spec.ts` › 0 | **APIs:** opens **APIs & Services → Library** for each API in `GCP_REQUIRED_APIS` (IAM, Cloud Resource Manager, Service Usage) and clicks **Enable** if it's off. A brand-new project needs this before a service account can be created. |
-| 3 | `gcp-service-account.spec.ts` › 1 | **Service account `SA_ID`:** creates it if missing; an existing one is **reused, never created again, never deleted**. Then checks the 5 roles on the IAM page and **grants any that are missing** (IAM → Grant access). |
-| 4 | `gcp-service-account.spec.ts` › 2 | **JSON key:** reuses a key you still have if it's active in the Console (`SA_KEY_FILE`, or `output/<SA_ID>-key.json`). Otherwise it creates and downloads a new one. Writes `output/<SA_ID>-key.json.b64`, identical to `base64 -w 0`. |
-| 5 | `gcp-service-account.spec.ts` › 3 | **Terraform state bucket** (`GCP_BACKEND_BUCKET`): signed in as the main admin account with its new key, checks the bucket. If it doesn't exist it creates it in `GCP_BUCKET_LOCATION` with versioning on and public access blocked. If the name belongs to another project, it stops and asks you to pick another name. |
-
-### Step 2: `npm run all` (target account + cluster)
+`npm run all` runs these tests in order (`npm run main-sa` runs 1–5 only):
 
 | # | Test | What happens |
 | --- | --- | --- |
 | 1 | `auth.setup.ts` | Checks the Google and GitHub sessions, and asks you to sign in if needed |
-| 2 | `app-service-account.spec.ts` › 1 | **Target account `crack-detection-1`:** if it already exists **with all 4 roles**, it's reused and no pipeline runs. If it's missing, or a role is missing, the test starts **Setup GCP Service Account** with the **main admin key** (`output/<SA_ID>-key.json.b64`) and waits for you to click **Run workflow**. Terraform creates the account and binds the roles; the test then checks the 4 roles on the IAM page (and grants any still missing there). |
-| 3 | `app-service-account.spec.ts` › 2 | **Target key:** reuses `output/crack-detection-1-key.json` if it's still active, otherwise creates a new JSON key, and writes `output/crack-detection-1-key.json.b64` (single line). |
-| 4 | `gke-cluster-pipeline.spec.ts` | Opens **Deploy Kubernetes Cluster**, pre-fills `provider = gcp`, the project, zone, bucket, account name and **the target account's base64 key**, then **waits for you** to click **Run workflow** (section 10). Follows the run until it succeeds, then prints the `gcloud ... get-credentials` command. |
+| 2 | `gcp-service-account.spec.ts` › 0 | **APIs:** opens **APIs & Services → Library** for each API in `GCP_REQUIRED_APIS` (IAM, Cloud Resource Manager, Service Usage, Compute, Kubernetes Engine, Container Registry, Storage, Cloud DNS) and clicks **Enable** if it's off |
+| 3 | `gcp-service-account.spec.ts` › 1 | **Service account `SA_ID`:** creates it if missing; an existing one is **reused, never created again, never deleted**. Then checks the 5 roles on the IAM page and **grants any that are missing** (IAM → Grant access) |
+| 4 | `gcp-service-account.spec.ts` › 2 | **New JSON key:** **Add key → Create new key → JSON**, saved as `output/<SA_ID>-key.json`. The test waits until Google accepts it, then **deletes the older keys this test created** for the account (keys you made by hand are never touched), and writes `output/<SA_ID>-key.json.b64`, identical to `base64 -w 0` |
+| 5 | `gcp-service-account.spec.ts` › 3 | **Terraform state bucket** (`GCP_BACKEND_BUCKET`): checked with the new key. If it doesn't exist it's created in `GCP_BUCKET_LOCATION` with versioning on and public access blocked. If the name belongs to another project, it stops and asks you to pick another name |
+| 6 | `gke-cluster-pipeline.spec.ts` | Checks the key belongs to `SA_ID` and the project and still works, then opens **Deploy Kubernetes Cluster** and fills in `provider = gcp`, the project, zone, bucket, account name and **the base64 key**, and waits for you to click **Run workflow** (section 10; `GITHUB_FORM=auto` submits it). Follows the run, then prints the `gcloud ... get-credentials` command |
 
-**Keys.** Google lets you download a key only once, when it's created. "Reusing a key" therefore means a key file you still have. An account can have at most 10 keys. Use `NEW_KEY=true` to force a new one.
+**Keys.** A new key is made on every run, so the pipeline always gets the key this run created. With `NEW_KEY=false` the saved key is reused while Google still accepts it. The keys this test created are listed in `output/<SA_ID>-key.json.history.json`; only those are deleted. An account can have at most 10 keys.
 
-**Another target account:** `APP_SA_NAME=crack-detection-3 npm run all`. Each account gets its own key files in `output/`.
+**Use a new account name.** An existing account (e.g. the old admin account with Owner) keeps any extra roles it already has; the test only adds missing ones.
 
 ## 7. DigitalOcean flow in detail
 
@@ -459,33 +443,29 @@ Settings are split into a shared file and **one file per cloud**. A command read
 | File | Template | Read by | Contains |
 | --- | --- | --- | --- |
 | `.env` | `.env.example` | every command | GitHub repo and form, pipeline file, run timeouts, `HEADLESS` |
-| `.env.gcp` | `.env.gcp.example` | `main-sa`, `all`, `app-sa`, `cluster`, `cluster:destroy`, `test` | project, service accounts, buckets, GKE cluster |
+| `.env.gcp` | `.env.gcp.example` | `main-sa`, `all`, `cluster`, `cluster:destroy`, `test` | project, service accounts, buckets, GKE cluster |
 | `.env.do` | `.env.do.example` | `do:*` | DOKS cluster, region, token and key names |
 | `.env.azure` | `.env.azure.example` | `az:*` | subscription, service principal, AKS cluster |
 | `.env.aws` | `.env.aws.example` | `aws:*` | IAM user, region, EKS cluster, state bucket |
 
 **Every setting is listed in the templates with its value.** If a file lacks some settings, the run prints a `Note:` naming them and uses the built-in defaults (the same values as in the templates). If both files set a value, the cloud file wins, and a value in front of the command (`NAME=value npm run ...`) beats both. An older single `.env` with every setting in it still works.
 
-The command switches (`CLUSTER`, `CLUSTER_ACTION`, `APP_SA`, `FULL_FLOW`, `DO…`/`AZ…`/`AWS…` switches, `*_ONLY`, `PROFILE`) are set by the npm commands and **must not** be in a `.env` file: there they would apply to every command (e.g. `CLUSTER_ACTION=destroy` would turn `npm run all` into a delete), so the run stops with an error if a `.env` file sets them.
+The command switches (`CLUSTER`, `CLUSTER_ACTION`, `FULL_FLOW`, `DO…`/`AZ…`/`AWS…` switches, `*_ONLY`, `PROFILE`) are set by the npm commands and **must not** be in a `.env` file: there they would apply to every command (e.g. `CLUSTER_ACTION=destroy` would turn `npm run all` into a delete), so the run stops with an error if a `.env` file sets them.
 
 ### GCP
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `GCP_PROJECT_ID` | *(required for GCP)* | Target project |
-| `SA_ID` | throw-away `e2e-sa-<random>` | Main admin service account ID (Level 1). Set it to your real account (for example `empowerinnovate-sa-1`). |
+| `SA_ID` | throw-away `e2e-sa-<random>` | The cluster service account (e.g. `crack-detection-deployer`). Its key is used by the cluster pipeline. |
 | `SA_DISPLAY_NAME` | `SA_ID` | Display name, used only when the account is created |
 | `SA_DESCRIPTION` | `Created by Playwright e2e test` | Description, used only when the account is created |
 | `CLEANUP` | `true` for throw-away accounts, `false` when `SA_ID` is set | Delete the account after the run. An account that existed before is never deleted. |
-| `SA_KEY_FILE` | — | A key file you already have for `SA_ID`, reused while it's active |
-| `NEW_KEY` | `false` | Always create a new key |
+| `NEW_KEY` | `true` | Create a new key every run (`false` = reuse the saved key while Google accepts it) |
+| `DELETE_OLD_KEYS` | `true` | After the new key works, delete the older keys this test created |
+| `SA_KEY_FILE` | — | Only with `NEW_KEY=false`: a key file you already have for `SA_ID` |
 | `VERIFY_WITH_GCLOUD` | `auto` | Cross-check with `gcloud`: `auto`, `true` or `false` |
 | `PAGE_LOAD_TIMEOUT_SEC` | `180` | How long to wait for a slow Console page |
-| `APP_SA_NAME` | `crack-detection-1` | Target deployment service account (`all` / `app-sa`) |
-| `GCP_REGION` | `us-central1` | Region for **Setup GCP Service Account** |
-| `FORCE_APP_SA_PIPELINE` | `false` | Run **Setup GCP Service Account** even if the target account exists with all its roles |
-| `APP_SA_KEY_FILE` | — | A key file you already have for the target account |
-| `PIPELINE_SA` | `app` (target account) | Whose key the cluster pipeline gets: `app` or `admin` |
 
 ### GCP cluster pipeline
 
@@ -548,8 +528,6 @@ The command switches (`CLUSTER`, `CLUSTER_ACTION`, `APP_SA`, `FULL_FLOW`, `DO…
 | `CLUSTER_TIMEOUT_MIN` | `45` | How long to follow the run |
 | `CLUSTER_ACTION` | `apply` | Set by the `…:destroy` commands (not in any `.env` file) |
 | `CLUSTER_WORKFLOW_FILE` | `deploy-kubernetes-cluster.yaml` | Pipeline that creates/deletes the clusters (all clouds) |
-| `SA_WORKFLOW_FILE` | `setup-gcp-service-account.yaml` | Pipeline that creates the GCP target account |
-| `APP_SA_TIMEOUT_MIN` | `15` | How long to follow the Setup GCP Service Account run |
 | `HEADLESS` | `false` | Run without a visible browser |
 
 ## 12. Files the tests create
@@ -593,7 +571,7 @@ The key and credential files are readable only by you (mode 600). Delete keys yo
 e2e/
 ├── .env.example                      shared settings template (copy to .env)
 ├── .env.<cloud>.example              per-cloud templates: gcp, do, azure, aws (copy to .env.<cloud>)
-├── playwright.config.ts              test projects: setup, gcp-console, app-sa, cluster, do-console, do-cluster, az-portal, az-cluster, aws-console, aws-cluster
+├── playwright.config.ts              test projects: setup, gcp-console, cluster, do-console, do-cluster, az-portal, az-cluster, aws-console, aws-cluster
 ├── package.json                      npm commands (section 5)
 │   (lib/profile.ts: PROFILE=<name> -> .env.<name>, .auth/<name>/, output/<name>/)
 ├── lib/
@@ -611,7 +589,6 @@ e2e/
 └── tests/
     ├── auth.setup.ts                 sign-ins
     ├── gcp-service-account.spec.ts   GCP service account + roles, key + base64
-    ├── app-service-account.spec.ts   optional: Setup GCP Service Account + app key
     ├── gke-cluster-pipeline.spec.ts  GCP cluster pipeline
     ├── do-credentials.spec.ts        DigitalOcean token + Spaces key
     ├── do-credentials-destroy.spec.ts  DigitalOcean: delete bucket, Spaces key, token

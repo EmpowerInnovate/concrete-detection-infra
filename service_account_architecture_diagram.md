@@ -122,12 +122,22 @@ Created dynamically (e.g., `crack-detection-1`, `crack-detection-3`) and used by
 
 ## 4. Automated with Playwright (`e2e/`)
 
-The two levels above are automated by the Playwright tests in [`e2e/`](e2e/README.md), as **two separate commands** (run from `e2e/`):
+The Playwright tests in [`e2e/`](e2e/README.md) use a **simpler, single-account setup** instead of Levels 1 and 2 above: there is no main admin service account and no **Setup GCP Service Account** run. You sign in to the GCP Console yourself (as a project Owner) and the test creates **one** service account that the cluster pipeline and the app deploy both use.
 
-| Command | Level | What it does |
+| Full Role Display Name | GCP Technical Identifier | Why |
 | :--- | :--- | :--- |
-| `npm run main-sa` | **Level 1** (run once) | In the GCP Console: enables the IAM, Cloud Resource Manager and Service Usage APIs if they're off; creates or reuses the **Main Admin Service Account** (`SA_ID` in `e2e/.env.gcp`), checks its 5 admin roles and grants any missing ones, downloads its JSON key and writes the single-line base64 (`e2e/output/<SA_ID>-key.json.b64`); creates the Terraform state bucket (`GCP_BACKEND_BUCKET`) if it doesn't exist. |
-| `npm run all` | **Level 2 + 3** | Reuses the **Target Deployment Service Account** (`APP_SA_NAME`, default `crack-detection-1`) if it already has its 4 roles; otherwise starts **Setup GCP Service Account** with the main admin key, which creates it and binds the roles. Checks the 4 roles on the IAM page, downloads the target key as single-line base64, then starts **Deploy Kubernetes Cluster** with **the target key** and follows it until the GKE cluster is ready. |
-| `npm run cluster:destroy` | Level 3 | Deletes the GKE cluster with the same pipeline (`action = destroy`), using the target key. |
+| **Kubernetes Engine Admin** | `roles/container.admin` | Create/delete the GKE cluster; Helm installs and ClusterRoles for the app |
+| **Compute Admin** | `roles/compute.admin` | Node VMs, network, firewall, static IP, load balancer |
+| **Service Account User** | `roles/iam.serviceAccountUser` | Let the nodes run as the compute service account |
+| **Storage Admin** | `roles/storage.admin` | Terraform state bucket |
+| **DNS Administrator** | `roles/dns.admin` | DNS zone and records for the app |
 
-Nothing is created twice: existing accounts, roles and still-active keys are reused. You sign in to Google and GitHub yourself when the terminal says **ACTION NEEDED**, and the test pre-fills each GitHub **Run workflow** form and waits for your click. Details: [e2e/README.md](e2e/README.md), section 6.
+No Owner, no Service Account Admin, no Service Account Key Admin.
+
+| Command (run from `e2e/`) | What it does |
+| :--- | :--- |
+| `npm run all` | Turns on the required APIs, creates or reuses the service account (`SA_ID` in `e2e/.env.gcp`) with the 5 roles, creates a **new JSON key every run** (older keys the test made are deleted), writes the single-line base64, creates the Terraform state bucket if missing, then starts **Deploy Kubernetes Cluster** with that key filled in and follows it until the GKE cluster is ready. |
+| `npm run main-sa` | Only the account, roles, key and bucket (no cluster). `npm run cluster` then creates the cluster with that key. |
+| `npm run cluster:destroy` | Deletes the GKE cluster with the same pipeline (`action = destroy`). |
+
+You sign in to Google and GitHub yourself when the terminal says **ACTION NEEDED**; the GitHub **Run workflow** form is pre-filled with the key. Details: [e2e/README.md](e2e/README.md), section 6.

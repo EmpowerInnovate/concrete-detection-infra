@@ -14,7 +14,7 @@ for (const f of ENV_FILES) dotenv.config({ path: f });
 // Switches the npm commands set themselves. In a settings file they would apply to EVERY command
 // (e.g. CLUSTER_ACTION=destroy would turn `npm run all` into a delete), so they are refused there.
 const COMMAND_SWITCHES = [
-  'CLUSTER', 'APP_SA', 'FULL_FLOW', 'CLUSTER_ACTION', 'FORCE_AUTH', 'PROFILE',
+  'CLUSTER', 'FULL_FLOW', 'CLUSTER_ACTION', 'FORCE_AUTH', 'PROFILE',
   'DO', 'DO_CLUSTER', 'DO_FULL_FLOW', 'DO_ONLY', 'DO_DESTROY', 'AZ', 'AZ_CLUSTER', 'AZ_FULL_FLOW', 'AZ_ONLY',
   'AWS', 'AWS_CLUSTER', 'AWS_FULL_FLOW', 'AWS_ONLY',
 ];
@@ -55,7 +55,6 @@ process.env.E2E_RUN_ID ??= Date.now().toString(36);
 // Headed by default: you watch the browser and sign in when the terminal says ACTION NEEDED.
 const headless = (process.env.HEADLESS ?? 'false').toLowerCase() === 'true';
 const fullFlow = process.env.FULL_FLOW === '1';
-const appSa = process.env.APP_SA === '1';
 const doFullFlow = process.env.DO_FULL_FLOW === '1';
 const azFullFlow = process.env.AZ_FULL_FLOW === '1';
 const awsFullFlow = process.env.AWS_FULL_FLOW === '1';
@@ -105,19 +104,11 @@ export default defineConfig({
       use: { storageState: AUTH_FILE },
     },
     {
-      // Level 2 (APP_SA=1, npm run all): "Setup GCP Service Account" creates the target account + roles, then its key.
-      name: 'app-sa',
-      testMatch: /app-service-account\.spec\.ts/,
-      // The main admin account (Level 1) is a separate step: npm run main-sa. This uses its saved key.
-      dependencies: ['setup'],
-      use: { storageState: GITHUB_AUTH_FILE },
-    },
-    {
       // GKE cluster pipeline (CLUSTER=1). In the full flow it waits for the key steps above;
       // `npm run cluster` reuses the key already in output/.
       name: 'cluster',
       testMatch: /gke-cluster-pipeline\.spec\.ts/,
-      dependencies: fullFlow ? [appSa ? 'app-sa' : 'gcp-console'] : ['setup'],
+      dependencies: fullFlow ? ['gcp-console'] : ['setup'],
       use: { storageState: GITHUB_AUTH_FILE },
     },
     {

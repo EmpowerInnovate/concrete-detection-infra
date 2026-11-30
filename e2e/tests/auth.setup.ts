@@ -30,7 +30,7 @@ setup('sign in to the Google Cloud Console', async ({ browser }) => {
 });
 
 setup('sign in to GitHub', async ({ browser }) => {
-  setup.skip(!githubCfg.needed, 'GitHub is only needed for the pipelines (CLUSTER=1 or APP_SA=1)');
+  setup.skip(!githubCfg.needed, 'GitHub is only needed for the pipelines (CLUSTER=1)');
   setup.setTimeout(SIGN_IN_WAIT_MS + 2 * 60_000);
   const context = await browser.newContext({ storageState: savedState(GITHUB_AUTH_FILE) });
   const page = await context.newPage();

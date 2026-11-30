@@ -8,13 +8,13 @@ import { createOrReuseJsonKey } from '../lib/keys';
 import { announce } from '../lib/signin';
 
 /**
- * Automates the manual prerequisites in ConcreteDetectionFromScratch.md:
- *   Step 2 - Create the service account and assign the admin roles.
- *   Step 3 - Create and download a JSON key, and encode it as single-line base64.
- *
- * The flow tests run in order against a real GCP project; test 2 needs the account from test 1.
- * Safe to re-run: an account that already exists is used as it is (its roles are checked, it is
- * not created again and never deleted), and a still-active key you already have is reused.
+ * npm run main-sa: everything the GKE cluster pipeline needs, done in the GCP Console as you:
+ *   0. Required APIs on (IAM, Compute, Kubernetes Engine, Container Registry, Storage, Cloud DNS, ...).
+ *   1. ONE cluster service account (SA_ID) with Kubernetes Engine Admin, Compute Admin, Service Account
+ *      User, Storage Admin and DNS Administrator - no Owner, no Service Account Admin.
+ *   2. A NEW JSON key every run + its single-line base64; the older keys this test made are deleted.
+ *   3. The Terraform state bucket (GCP_BACKEND_BUCKET), created if missing.
+ * An account that already exists is used as it is (missing roles are added; it is never deleted).
  */
 
 const roleNames = REQUIRED_ROLES.map((r) => r.name);
@@ -151,7 +151,7 @@ test.describe(`GCP service account "${cfg.saId}" in project "${cfg.projectId}"`,
 
   test(`3. Terraform state bucket "${githubCfg.backendBucket}" exists (created if missing)`, async () => {
     const bucket = githubCfg.backendBucket;
-    // Signed in as the main admin account with its new key (Owner on the project).
+    // Signed in as the cluster service account with its new key (Storage Admin on the project).
     const token = await accessToken(files.json);
     const status = await bucketStatus(token, bucket);
     if (status === 'ours') return console.log(`gs://${bucket} exists - the pipelines use it.`);
