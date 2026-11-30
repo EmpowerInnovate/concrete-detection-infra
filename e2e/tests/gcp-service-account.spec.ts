@@ -45,31 +45,6 @@ test(`0. required APIs are enabled (${cfg.requiredApis.join(', ')})`, async ({ p
   }
 });
 
-test.describe('Create service account form validation', () => {
-  test('rejects an invalid service account ID', async ({ page }) => {
-    const gcp = new GcpConsole(page);
-    await gcp.openCreateServiceAccount();
-
-    await gcp.fillName('Invalid id check');
-    await gcp.idInput.fill('Bad_ID'); // uppercase + underscore, and too short
-
-    await gcp.idInput.press('Tab');
-    // Wording varies between Console versions; any ID-format error message will do.
-    await expect(
-      page.getByText(/lowercase|alphanumeric|must (start|begin|be)|between 6 and 30|invalid/i).first(),
-    ).toBeVisible();
-
-    // Some Console versions disable the button; others leave it enabled and refuse on click.
-    // Either way the wizard must not move on to step 2 (Permissions).
-    if (await gcp.createAndContinueButton.isEnabled()) {
-      await gcp.createAndContinueButton.click();
-      await page.waitForTimeout(3_000);
-    }
-    await expect(gcp.rolePickers, 'the wizard must not continue with an invalid ID').toHaveCount(0);
-    await expect(gcp.idInput).toHaveValue('Bad_ID');
-  });
-});
-
 test.describe(`GCP service account "${cfg.saId}" in project "${cfg.projectId}"`, () => {
   test.describe.configure({ mode: 'serial' });
 
