@@ -35,7 +35,7 @@ test('delete the DigitalOcean Spaces key and API token (the state bucket is kept
   try {
     if (keyOk) {
       await test.step(`Spaces access key ${creds.spacesAccessKey}`, async () => {
-        await doc.deleteSpacesKey(creds.spacesAccessKey!);
+        await doc.deleteSpacesKey(creds.spacesAccessKey!, creds.spacesKeyName ?? doCfg.spacesKeyName);
         await doc.waitUntilGone(async () => !(await spacesKeyWorks(creds)), [
           `ACTION NEEDED: delete the Spaces access key ${creds.spacesAccessKey} in the Chrome window`,
           'Spaces Object Storage -> Access Keys -> the key -> More (...) -> Delete -> confirm.',
@@ -46,7 +46,7 @@ test('delete the DigitalOcean Spaces key and API token (the state bucket is kept
     if (tokenOk) {
       const name = creds.tokenName ?? doCfg.tokenName;
       await test.step(`API token "${name}"`, async () => {
-        await doc.deleteApiToken(name);
+        await doc.deleteApiToken(name, async () => !(await tokenWorks(creds.token)));
         await doc.waitUntilGone(async () => !(await tokenWorks(creds.token)), [
           `ACTION NEEDED: delete the API token "${name}" in the Chrome window`,
           'API -> Tokens -> the token -> More (...) -> Delete -> confirm.',

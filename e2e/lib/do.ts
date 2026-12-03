@@ -307,35 +307,98 @@ export class DoConsole {
 
   // ---------------------------------------------------------------- delete (npm run do:credentials:destroy)
 
-  /** Row of the token/key list that contains `text`, then its "More" menu -> Delete -> confirm. Best effort. */
-  private async deleteRow(text: string, confirmWord: RegExp): Promise<void> {
-    const row = this.page.getByRole('row').filter({ hasText: text }).filter({ visible: true }).first();
-    const item = (await row.isVisible({ timeout: 15_000 }).catch(() => false))
-      ? row
-      : this.page.locator('li, [class*="row" i]').filter({ hasText: text }).filter({ visible: true }).first();
-    if (!(await item.isVisible({ timeout: 5_000 }).catch(() => false))) return;
-    await this.tryClick(
-      item.getByRole('button', { name: /more|actions|options|\.\.\./i }),
-      item.getByRole('button').last(),
-    );
-    if (!(await this.tryClick(this.page.getByRole('menuitem', { name: /^delete/i }), this.page.getByText(/^delete$/i)))) return;
-    const dialog = this.page.getByRole('dialog').filter({ visible: true }).last();
-    // Some confirm dialogs ask you to type the name first.
-    const input = dialog.getByRole('textbox').first();
-    if (await input.isVisible({ timeout: 2_000 }).catch(() => false)) await input.fill(text).catch(() => {});
-    await this.tryClick(dialog.getByRole('button', { name: confirmWord }), this.page.getByRole('button', { name: confirmWord }).last());
+  /**
+   * Delete the row that contains `text` on the Tokens / Spaces Access Keys page. The control panel draws
+   * both lists as `TableV2__TableRow` divs; each row ends with a "..." trigger
+   * (`<div role="button" aria-label="dropdown-trigger">`) that opens a menu of `role="menuitem"` items
+   * ("Edit Token Name / Regenerate Token / Delete", "Rename / Regenerate key / Delete"). Then the
+   * confirmation is accepted. Every step logs where it stopped, so a changed page is easy to spot.
+   */
+  private async deleteRow(text: string, confirmName?: string): Promise<boolean> {
+    const stuck = (what: string) => {
+      console.warn(`  Delete "${text}": ${what} not found - finish it by hand.`);
+      return false;
+    };
+    // DO tables are divs: each row is a "TableV2__TableRow" holding the cells and the "..." trigger.
+    // (Inner cells have classes like "AccessKeysTableRow__..." too, so match the TableV2 row exactly.)
+    // Match the row by the exact cell text (token name / access key ID), else by the name we know.
+    const rows = this.page.locator('[class*="TableV2__TableRow"], [role="row"], tr').filter({ visible: true });
+    const byText = rows.filter({ has: this.page.getByText(text, { exact: true }) });
+    const byName = confirmName && confirmName !== text ? rows.filter({ hasText: confirmName }) : byText;
+    let row = byText.first();
+    for (let t = 0; t < 30; t++) {
+      if (await byText.first().isVisible().catch(() => false)) { row = byText.first(); break; }
+      if (await byName.first().isVisible().catch(() => false)) { row = byName.first(); break; }
+      await this.page.waitForTimeout(1_000);
+    }
+    if (!(await row.isVisible().catch(() => false))) return stuck(`the row with "${text}"`);
+    await row.scrollIntoViewIfNeeded().catch(() => {});
+    const trigger = row
+      .locator('[aria-label="dropdown-trigger"]')
+      .or(row.getByRole('button', { name: /more|actions|options|dropdown/i }))
+      .first();
+    if (!(await trigger.isVisible({ timeout: 5_000 }).catch(() => false))) return stuck('the "..." menu button');
+    await trigger.click();
+    const del = this.page
+      .getByRole('menuitem', { name: /^\s*delete\s*$/i })
+      .or(this.page.locator('[class*="Dropdown" i]').getByText(/^\s*delete\s*$/i))
+      .filter({ visible: true })
+      .first();
+    if (!(await del.isVisible({ timeout: 5_000 }).catch(() => false))) return stuck('"Delete" in the menu');
+    await del.click();
+
+    // Confirmation modal ("Delete Access Key" / "Delete Token"). The real modal is the role="dialog"
+    // element (its inner "ModalV2__..." divs are only parts of it). It shows the name to type in a
+    // read-only box with a copy button (e.g. "crack-detection-terraform"); the Delete button stays
+    // disabled until the "Name" field below holds exactly that text.
+    const dialog = this.page.locator('[role="dialog"], [role="alertdialog"]').filter({ visible: true }).last();
+    const scope = (await dialog.isVisible({ timeout: 10_000 }).catch(() => false)) ? dialog : this.page.locator('body');
+    const input = scope.locator('input[type="text"], input:not([type])').filter({ visible: true }).first();
+    if (await input.isVisible({ timeout: 3_000 }).catch(() => false)) {
+      // Copy the name from the box above (falls back to the name we know).
+      const shown = ((await scope.locator('pre, code').filter({ visible: true }).first().innerText({ timeout: 3_000 }).catch(() => '')) || '').trim();
+      const want = shown || confirmName || text;
+      await input.click().catch(() => {});
+      await input.fill(want).catch(() => {});
+      if ((await input.inputValue().catch(() => '')) !== want) {
+        await input.fill('').catch(() => {});
+        await input.pressSequentially(want, { delay: 30 }).catch(() => {});
+      }
+      await input.press('Tab').catch(() => {});
+      console.log(`  Typed "${want}" in the confirm box.`);
+    }
+    const confirm = scope
+      .getByRole('button', { name: /^\s*(delete|delete (api |personal access )?token|delete (access )?key|yes, delete|confirm)\s*$/i })
+      .filter({ visible: true })
+      .last();
+    if (!(await confirm.isVisible({ timeout: 10_000 }).catch(() => false))) return stuck('the confirm button');
+    for (let t = 0; t < 20 && !(await confirm.isEnabled().catch(() => false)); t++) await this.page.waitForTimeout(500);
+    if (!(await confirm.isEnabled().catch(() => false))) return stuck('an enabled Delete button (name not accepted)');
+    await confirm.click();
+    return true;
   }
 
-  /** API -> Tokens: delete the token named `name`. The caller checks with the API that it no longer works. */
-  async deleteApiToken(name: string): Promise<void> {
-    await this.goto('/account/api/tokens');
-    await this.deleteRow(name, /^delete( token)?$/i);
+  /**
+   * API -> Tokens: delete the token named `name`. The list doesn't show token values, so if several
+   * tokens share the name, rows are deleted one at a time until `gone()` says the saved token stopped
+   * working (at most 5).
+   */
+  async deleteApiToken(name: string, gone: () => Promise<boolean>): Promise<void> {
+    for (let i = 0; i < 5; i++) {
+      await this.goto('/account/api/tokens');
+      if (!(await this.deleteRow(name, name))) return;
+      for (let t = 0; t < 6; t++) {
+        await this.page.waitForTimeout(5_000);
+        if (await gone()) return;
+      }
+      console.log(`  Deleted a "${name}" row, but the saved token still works - trying the next one with that name.`);
+    }
   }
 
   /** Spaces -> Access Keys: delete the key with this ID. The caller checks that Spaces rejects it. */
-  async deleteSpacesKey(accessKey: string): Promise<void> {
+  async deleteSpacesKey(accessKey: string, keyName?: string): Promise<void> {
     await this.goto('/spaces/access_keys');
-    await this.deleteRow(accessKey, /^delete( (access )?key)?$/i);
+    await this.deleteRow(accessKey, keyName);
   }
 
   /** Wait (announcing what to do by hand after a while) until `gone` is true. */

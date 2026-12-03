@@ -224,20 +224,33 @@ export class GcpConsole {
     return removed;
   }
 
-  /** Wizard steps 2 and 3: Continue (if shown), then Done; waits until it's back on the list. */
+  /**
+   * Wizard steps 2 and 3: Continue (if shown), then Done; waits until it's back on the list.
+   * The account itself already exists after step 1 ("Create and continue"), and the roles are saved
+   * when step 2 is left ("Policy updated"). The Console sometimes keeps showing "Make sure all fields
+   * are correct to continue" even with every role filled in, and never leaves the wizard. In that case
+   * this gives up on the wizard after a few tries and goes on: the next steps check the account on the
+   * list and grant any missing role on the IAM page.
+   */
   async finishWizard(): Promise<void> {
+    const listUrl = /\/iam-admin\/serviceaccounts(\?|$)/;
+    const onList = () => listUrl.test(this.page.url());
     const cont = this.page.getByRole('button', { name: 'Continue', exact: true });
-    if (await cont.isVisible({ timeout: 5_000 }).catch(() => false)) await cont.click();
     const done = this.page.getByRole('button', { name: 'Done', exact: true });
-    await done.click();
-    // "Make sure all fields are correct to continue": an empty role row is blocking - remove it and retry.
     const blocked = this.page.getByText(/make sure all fields are correct/i).first();
-    if (await blocked.isVisible({ timeout: 5_000 }).catch(() => false)) {
-      const n = await this.removeEmptyRoleRows();
-      console.warn(`  The wizard refused "Done" (an empty role row) - removed ${n} empty row(s) and clicked Done again.`);
-      await done.click();
+    for (let attempt = 1; attempt <= 3 && !onList(); attempt++) {
+      if (await cont.isVisible({ timeout: 5_000 }).catch(() => false)) await cont.click().catch(() => {});
+      if (await blocked.isVisible({ timeout: 3_000 }).catch(() => false)) {
+        const n = await this.removeEmptyRoleRows();
+        if (n) console.warn(`  The wizard refused to continue (an empty role row) - removed ${n} empty row(s).`);
+      }
+      if (await done.isVisible({ timeout: 5_000 }).catch(() => false)) await done.click().catch(() => {});
+      await this.page.waitForURL(listUrl, { timeout: 30_000, waitUntil: 'commit' }).catch(() => {});
     }
-    await this.page.waitForURL(/\/iam-admin\/serviceaccounts(\?|$)/, { timeout: PAGE_LOAD, waitUntil: 'commit' });
+    if (!onList()) {
+      console.warn('  The wizard did not close after "Done" (the Console keeps saying "Make sure all fields are correct").\n' +
+        '  The account was already created in step 1 - going on: it is checked on the list and any missing role is granted on the IAM page.');
+    }
   }
 
   // ---------------------------------------------------------------- IAM roles
