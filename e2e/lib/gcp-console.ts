@@ -161,7 +161,7 @@ export class GcpConsole {
    * first if needed. Works in the create wizard and in IAM "Grant access".
    */
   async addRole(roleName: string, index: number): Promise<void> {
-    if (index > 0) {
+    if ((await this.rolePickers.count()) <= index) {
       const before = await this.rolePickers.count();
       await this.page.getByRole('button', { name: /add another role/i }).first().click();
       await expect(this.rolePickers).toHaveCount(before + 1);
@@ -172,6 +172,8 @@ export class GcpConsole {
 
     const search = await this.roleSearchBox();
     await search.fill(roleName);
+    // The result list is filtered asynchronously; give it a moment so an old list isn't used.
+    await this.page.waitForTimeout(1_500);
 
     // Results show role titles, sometimes with a description in the same option. Match the exact
     // title ("Service Account Admin" must not pick "Service Account Key Admin"), inside the open
@@ -198,22 +200,44 @@ export class GcpConsole {
     }
   }
 
+  /**
+   * Delete role rows whose dropdown has no role chosen (e.g. a role that couldn't be picked).
+   * An empty row makes the wizard refuse "Done" with "Make sure all fields are correct to continue".
+   */
+  async removeEmptyRoleRows(): Promise<number> {
+    await this.page.keyboard.press('Escape').catch(() => {});
+    let removed = 0;
+    for (let i = (await this.rolePickers.count()) - 1; i >= 0; i--) {
+      const picker = this.rolePickers.nth(i);
+      const text = ((await picker.innerText().catch(() => '')) + ' ' +
+        (await picker.evaluate((el) => (el as HTMLInputElement).value ?? el.querySelector('input')?.value ?? '').catch(() => ''))).trim();
+      if (text && !/^(role|select a role)\s*\*?$/i.test(text)) continue;
+      // The row's trash button: the nearest ancestor of the dropdown that also holds a delete button.
+      const row = picker.locator('xpath=ancestor::*[.//button[contains(translate(@aria-label,"DELETRMOV","deletrmov"),"delete") or contains(translate(@aria-label,"DELETRMOV","deletrmov"),"remove")]][1]');
+      const del = row.getByRole('button', { name: /delete|remove/i }).last();
+      if (await del.isVisible({ timeout: 3_000 }).catch(() => false)) {
+        await del.click();
+        removed++;
+        await this.page.waitForTimeout(500);
+      }
+    }
+    return removed;
+  }
+
   /** Wizard steps 2 and 3: Continue (if shown), then Done; waits until it's back on the list. */
   async finishWizard(): Promise<void> {
     const cont = this.page.getByRole('button', { name: 'Continue', exact: true });
     if (await cont.isVisible({ timeout: 5_000 }).catch(() => false)) await cont.click();
-    await this.page.getByRole('button', { name: 'Done', exact: true }).click();
-    await this.page.waitForURL(/\/iam-admin\/serviceaccounts(\?|$)/, { timeout: PAGE_LOAD, waitUntil: 'commit' });
-  }
-
-  /** Leave the wizard without roles (used when picking a role fails): the account already exists. */
-  async abandonWizard(): Promise<void> {
-    await this.page.keyboard.press('Escape').catch(() => {});
     const done = this.page.getByRole('button', { name: 'Done', exact: true });
-    if (await done.isVisible({ timeout: 5_000 }).catch(() => false)) {
-      await done.click().catch(() => {});
-      await this.page.waitForURL(/\/iam-admin\/serviceaccounts(\?|$)/, { timeout: 60_000, waitUntil: 'commit' }).catch(() => {});
+    await done.click();
+    // "Make sure all fields are correct to continue": an empty role row is blocking - remove it and retry.
+    const blocked = this.page.getByText(/make sure all fields are correct/i).first();
+    if (await blocked.isVisible({ timeout: 5_000 }).catch(() => false)) {
+      const n = await this.removeEmptyRoleRows();
+      console.warn(`  The wizard refused "Done" (an empty role row) - removed ${n} empty row(s) and clicked Done again.`);
+      await done.click();
     }
+    await this.page.waitForURL(/\/iam-admin\/serviceaccounts(\?|$)/, { timeout: PAGE_LOAD, waitUntil: 'commit' });
   }
 
   // ---------------------------------------------------------------- IAM roles

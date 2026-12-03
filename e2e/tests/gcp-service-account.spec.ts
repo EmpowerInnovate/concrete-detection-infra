@@ -88,24 +88,23 @@ test.describe(`GCP service account "${cfg.saId}" in project "${cfg.projectId}"`,
       }
       console.log(`${cfg.saEmail} already exists - using it as it is (not creating it again), checking its roles.`);
     } else {
-      // If a role can't be picked in the wizard, the account still exists: leave the wizard and
-      // let the IAM step below grant whatever is missing.
-      let wizardRolesOk = true;
+      // A role that can't be picked here is skipped (its empty row removed) and granted on the IAM
+      // page below, so the wizard can always finish with "Done".
       await test.step(`Step 2: assign roles: ${roleNames.join(', ')}`, async () => {
-        try {
-          for (const [index, role] of roleNames.entries()) {
-            await gcp.addRole(role, index);
+        let row = 0;
+        for (const role of roleNames) {
+          try {
+            await gcp.addRole(role, row);
+            row++;
+          } catch (e) {
+            console.warn(`  Could not pick "${role}" in the wizard (${(e as Error).message.split('\n')[0]}) - it is granted on the IAM page instead.`);
+            await gcp.removeEmptyRoleRows();
           }
-        } catch (e) {
-          wizardRolesOk = false;
-          console.warn(`Could not assign roles in the wizard (${(e as Error).message.split('\n')[0]}). ` +
-            'They will be granted on the IAM page instead.');
         }
       });
 
-      await test.step('Step 3: finish the wizard', async () => {
-        if (wizardRolesOk) await gcp.finishWizard();
-        else await gcp.abandonWizard();
+      await test.step('Step 3: finish the wizard (Done)', async () => {
+        await gcp.finishWizard();
       });
     }
 
