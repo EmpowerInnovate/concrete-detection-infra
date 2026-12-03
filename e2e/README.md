@@ -139,7 +139,16 @@ kubectl get nodes
 
 # Delete the cluster (the service account and the bucket stay)
 npm run cluster:destroy
+
+# Then, if you also want the service account gone: its 5 roles, the account (and so all its keys),
+# and the local key files. The state bucket stays. Refuses while the cluster still exists.
+npm run sa:destroy
+
+# Everything again from scratch: account (if missing) + roles + new key + base64 + bucket + cluster
+npm run all
 ```
+
+The same commands also exist with a `gcp:` prefix: `npm run gcp:all`, `gcp:main-sa`, `gcp:cluster`, `gcp:cluster:destroy`, `gcp:sa:destroy`.
 
 ### DigitalOcean (DOKS)
 
@@ -266,6 +275,8 @@ Run them from the `e2e/` folder.
 | `npm run all` | `main-sa`, then **Deploy Kubernetes Cluster** (`provider = gcp`, `action = apply`) with that new key filled in → follows the run | yes |
 | `npm run cluster` | Only the cluster pipeline (`apply`), with the key already in `output/` | yes |
 | `npm run cluster:destroy` | Only the pipeline with `action = destroy`, which **deletes the GKE cluster** | yes |
+| `npm run sa:destroy` | **Deletes the cluster service account** `SA_ID`: removes its 5 role bindings (IAM page → Edit principal), deletes the account (all its keys stop working) and the local key files. Refuses while the GKE cluster still exists (`FORCE_SA_DESTROY=true` skips that check). The state bucket is kept; the next `npm run all` creates everything again. | no |
+| `npm run gcp:all`, `gcp:main-sa`, `gcp:cluster`, `gcp:cluster:destroy`, `gcp:sa:destroy` | Same as the commands without `gcp:` | |
 | `npm run sa`, `npm test` | Same as `npm run main-sa`. With `SA_ID` unset, `npm test` uses a throw-away account that's deleted afterwards. | no |
 | `npm run auth` | Sign in to Google again (`CLUSTER=1 npm run auth` also signs in to GitHub again) | no |
 
@@ -346,6 +357,8 @@ One service account does everything: it is created in the Console (as you), and 
 | 6 | `gke-cluster-pipeline.spec.ts` | Checks the key belongs to `SA_ID` and the project and still works, then opens **Deploy Kubernetes Cluster** and fills in `provider = gcp`, the project, zone, bucket, account name and **the base64 key**, and waits for you to click **Run workflow** (section 10; `GITHUB_FORM=auto` submits it). Follows the run, then prints the `gcloud ... get-credentials` command |
 
 **Keys.** A new key is made on every run, so the pipeline always gets the key this run created. With `NEW_KEY=false` the saved key is reused while Google still accepts it. The keys this test created are listed in `output/<SA_ID>-key.json.history.json`; only those are deleted. An account can have at most 10 keys.
+
+**Deleting the account:** `npm run cluster:destroy` first (the pipeline needs this account's key to delete the cluster), then `npm run sa:destroy`. It removes the role bindings before deleting the account, so no `deleted:serviceAccount:…` entries stay on the IAM page (if any do, from an older deletion, the tests ignore them). `npm run all` afterwards creates the account again with the same name, its roles and a new key.
 
 **Use a new account name.** An existing account (e.g. the old admin account with Owner) keeps any extra roles it already has; the test only adds missing ones.
 
@@ -590,6 +603,7 @@ e2e/
     ├── auth.setup.ts                 sign-ins
     ├── gcp-service-account.spec.ts   GCP service account + roles, key + base64
     ├── gke-cluster-pipeline.spec.ts  GCP cluster pipeline
+    ├── gcp-sa-destroy.spec.ts        GCP: delete the cluster service account (npm run sa:destroy)
     ├── do-credentials.spec.ts        DigitalOcean token + Spaces key
     ├── do-credentials-destroy.spec.ts  DigitalOcean: delete bucket, Spaces key, token
     ├── do-cluster-pipeline.spec.ts   DigitalOcean cluster pipeline

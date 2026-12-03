@@ -14,7 +14,7 @@ for (const f of ENV_FILES) dotenv.config({ path: f });
 // Switches the npm commands set themselves. In a settings file they would apply to EVERY command
 // (e.g. CLUSTER_ACTION=destroy would turn `npm run all` into a delete), so they are refused there.
 const COMMAND_SWITCHES = [
-  'CLUSTER', 'FULL_FLOW', 'CLUSTER_ACTION', 'FORCE_AUTH', 'PROFILE',
+  'CLUSTER', 'FULL_FLOW', 'CLUSTER_ACTION', 'GCP_SA_DESTROY', 'FORCE_AUTH', 'PROFILE',
   'DO', 'DO_CLUSTER', 'DO_FULL_FLOW', 'DO_ONLY', 'DO_DESTROY', 'AZ', 'AZ_CLUSTER', 'AZ_FULL_FLOW', 'AZ_ONLY',
   'AWS', 'AWS_CLUSTER', 'AWS_FULL_FLOW', 'AWS_ONLY',
 ];
@@ -102,6 +102,13 @@ export default defineConfig({
       testMatch: /gcp-service-account\.spec\.ts/,
       dependencies: ['setup'],
       use: { storageState: AUTH_FILE },
+    },
+    {
+      // npm run sa:destroy: removes the cluster service account's roles, the account and its local key files.
+      name: 'gcp-sa-destroy',
+      testMatch: /gcp-sa-destroy\.spec\.ts/,
+      dependencies: ['setup'],
+      use: { storageState: AUTH_FILE, trace: 'off', video: 'off' },
     },
     {
       // GKE cluster pipeline (CLUSTER=1). In the full flow it waits for the key steps above;

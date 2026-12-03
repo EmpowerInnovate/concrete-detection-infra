@@ -1,0 +1,108 @@
+import { test, expect } from '@playwright/test';
+import fs from 'node:fs';
+import { cfg, clusterCfg, keyFiles, REQUIRED_ROLES } from '../lib/config';
+import { GcpConsole } from '../lib/gcp-console';
+import * as gcloud from '../lib/gcloud';
+import { accessToken } from '../lib/gcs';
+import { announce } from '../lib/signin';
+
+/**
+ * npm run sa:destroy (alias gcp:sa:destroy) - the opposite of npm run main-sa, for the cluster
+ * service account SA_ID:
+ *   1. Refuses while the GKE cluster CLUSTER_NAME still exists (run npm run cluster:destroy first):
+ *      without this account's key the pipeline could no longer delete the cluster.
+ *   2. Removes the account's 5 project role bindings (IAM page -> Edit principal), so no
+ *      "deleted:serviceAccount:..." entries stay behind.
+ *   3. Deletes the account (IAM & Admin -> Service accounts), which invalidates all its keys.
+ *   4. Removes output/<SA_ID>-key.json, the .b64 copy and the key history.
+ * The state bucket is kept. The next npm run all (or main-sa) creates the account again with its
+ * roles, a new key and the base64.
+ */
+
+test.skip(process.env.GCP_SA_DESTROY !== '1', 'Runs only with npm run sa:destroy');
+
+const roleNames = REQUIRED_ROLES.map((r) => r.name);
+const roleIds = REQUIRED_ROLES.map((r) => r.id);
+
+/** GKE clusters in the project, listed with the account's own key; undefined if that isn't possible. */
+async function clusterNames(keyFile: string): Promise<string[] | undefined> {
+  if (!fs.existsSync(keyFile)) return undefined;
+  try {
+    const token = await accessToken(keyFile, 'https://www.googleapis.com/auth/cloud-platform', 2);
+    const r = await fetch(`https://container.googleapis.com/v1/projects/${cfg.projectId}/locations/-/clusters`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    if (!r.ok) return undefined;
+    return (((await r.json()) as { clusters?: { name: string }[] }).clusters ?? []).map((c) => c.name);
+  } catch {
+    return undefined;
+  }
+}
+
+test(`delete the cluster service account "${cfg.saId}" (roles, account, local key files)`, async ({ page }) => {
+  test.setTimeout(20 * 60_000);
+  if (!cfg.isRealAccount) throw new Error('Set SA_ID in .env.gcp to the cluster service account to delete.');
+  const files = keyFiles(cfg.saId);
+  const gcp = new GcpConsole(page);
+
+  await test.step(`GKE cluster "${clusterCfg.clusterName}" is gone`, async () => {
+    const names = await clusterNames(files.json);
+    if (names?.includes(clusterCfg.clusterName) && process.env.FORCE_SA_DESTROY !== 'true') {
+      throw new Error(
+        `Cluster "${clusterCfg.clusterName}" still exists in ${cfg.projectId}. Delete it first with npm run cluster:destroy ` +
+          '(it needs this account\'s key), then run npm run sa:destroy again. FORCE_SA_DESTROY=true skips this check.',
+      );
+    }
+    console.log(
+      names ? `  Clusters in ${cfg.projectId}: ${names.join(', ') || 'none'} - OK.`
+        : '  Could not list the clusters with the saved key (no key or it no longer works) - make sure the cluster is deleted.',
+    );
+  });
+
+  const exists = gcloud.gcloudAvailable() ? gcloud.serviceAccountExists(cfg.saEmail) : await gcp.serviceAccountListed(cfg.saEmail);
+  if (!exists) {
+    console.log(`${cfg.saEmail} doesn't exist - nothing to delete in the Console.`);
+  } else if (gcloud.gcloudAvailable()) {
+    await test.step('gcloud: remove the role bindings, then delete the account', async () => {
+      gcloud.deleteServiceAccount(cfg.saEmail, roleIds);
+    });
+  } else {
+    await test.step('IAM page: remove the account\'s role bindings', async () => {
+      await gcp.removeAllRoles(cfg.saEmail).catch((e) => console.warn(`  ${(e as Error).message.split('\n')[0]}`));
+      let left: string[] = [...roleNames];
+      for (let i = 0; i < 10 && left.length; i++) {
+        const missing = await gcp.missingRoles(cfg.saEmail, roleNames);
+        left = roleNames.filter((r) => !missing.includes(r));
+        if (!left.length) break;
+        if (i === 2) {
+          announce([
+            `ACTION NEEDED: remove the roles of ${cfg.saEmail} on the IAM page`,
+            `IAM -> the row of ${cfg.saEmail} -> Edit principal (pencil) -> delete every role -> Save.`,
+            'The test continues by itself once they are gone.',
+          ]);
+        }
+        await page.waitForTimeout(30_000);
+      }
+      expect(left, `roles still bound to ${cfg.saEmail}`).toEqual([]);
+      console.log(`  Removed the role bindings of ${cfg.saEmail}.`);
+    });
+    await test.step('Service accounts: delete the account', async () => {
+      await gcp.deleteServiceAccount(cfg.saEmail);
+    });
+  }
+
+  await test.step(`${cfg.saEmail} is gone`, async () => {
+    await expect
+      .poll(() => (gcloud.gcloudAvailable() ? gcloud.serviceAccountExists(cfg.saEmail) : gcp.serviceAccountListed(cfg.saEmail)), {
+        timeout: 120_000,
+        intervals: [10_000],
+      })
+      .toBe(false);
+  });
+
+  for (const f of [files.json, files.b64, `${files.json}.history.json`]) fs.rmSync(f, { force: true });
+  console.log(
+    `Deleted ${cfg.saEmail} and its local key files. The state bucket is kept. ` +
+      'npm run all (or main-sa) creates the account again with its roles and a new key.',
+  );
+});

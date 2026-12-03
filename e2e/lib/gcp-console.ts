@@ -247,7 +247,8 @@ export class GcpConsole {
     await this.goto(urls.iam());
     await this.waitForTableOrFilter(PAGE_LOAD);
     await this.filterList(email);
-    const row = this.tableRows.filter({ hasText: email }).first();
+    // Skip leftovers of an earlier, deleted account with the same email ("deleted:serviceAccount:...").
+    const row = this.tableRows.filter({ hasText: email }).filter({ hasNotText: /deleted:/i }).first();
     // An account with no roles at all has no row on the IAM page.
     const text = (await row.isVisible({ timeout: 30_000 }).catch(() => false)) ? await row.innerText() : '';
     return roles.filter((r) => !new RegExp(`(^|[\\s,])${escapeRe(r)}($|[\\s,])`).test(text));
@@ -284,6 +285,33 @@ export class GcpConsole {
     await panel.getByRole('button', { name: 'Save', exact: true }).click();
     // The panel closes when the policy is saved.
     await expect(panel, 'Grant access panel did not close after Save').toBeHidden({ timeout: 120_000 });
+  }
+
+  /**
+   * IAM page: the principal's row -> Edit principal (pencil) -> delete every role -> Save.
+   * Removes the project role bindings before the account is deleted (otherwise they stay behind as
+   * "deleted:serviceAccount:..." entries). Best effort; the caller checks with missingRoles().
+   */
+  async removeAllRoles(email: string): Promise<void> {
+    await this.goto(urls.iam());
+    await this.waitForTableOrFilter(PAGE_LOAD);
+    await this.filterList(email);
+    // Skip leftovers of an earlier, deleted account with the same email ("deleted:serviceAccount:...").
+    const row = this.tableRows.filter({ hasText: email }).filter({ hasNotText: /deleted:/i }).first();
+    if (!(await row.isVisible({ timeout: 30_000 }).catch(() => false))) return; // no roles at all
+    const edit = row.getByRole('button', { name: /edit principal|edit/i }).first();
+    if (!(await edit.isVisible({ timeout: 10_000 }).catch(() => false))) return;
+    await edit.click();
+    const panel = this.page.getByRole('dialog').filter({ visible: true }).last();
+    await expect(panel, '"Edit access" panel did not open').toBeVisible({ timeout: 60_000 });
+    for (let i = 0; i < 20; i++) {
+      const del = panel.getByRole('button', { name: /delete role|remove role|^delete$/i }).filter({ visible: true }).first();
+      if (!(await del.isVisible({ timeout: 3_000 }).catch(() => false))) break;
+      await del.click();
+      await this.page.waitForTimeout(500);
+    }
+    await panel.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(panel, 'Edit access panel did not close after Save').toBeHidden({ timeout: 120_000 });
   }
 
   // ---------------------------------------------------------------- list / details
@@ -470,7 +498,8 @@ export class GcpConsole {
     await this.goto(urls.iam());
     await this.waitForTableOrFilter(PAGE_LOAD);
     await this.filterList(email);
-    const row = this.tableRows.filter({ hasText: email }).first();
+    // Skip leftovers of an earlier, deleted account with the same email ("deleted:serviceAccount:...").
+    const row = this.tableRows.filter({ hasText: email }).filter({ hasNotText: /deleted:/i }).first();
     await expect(row, `${email} not found on the IAM page`).toBeVisible({ timeout: PAGE_LOAD });
     return row;
   }
