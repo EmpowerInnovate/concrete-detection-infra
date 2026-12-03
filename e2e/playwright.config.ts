@@ -12,7 +12,7 @@ const ENV_FILES = [CLOUD_ENV_FILE, ENV_FILE].filter((f) => fs.existsSync(f));
 for (const f of ENV_FILES) dotenv.config({ path: f });
 
 // Switches the npm commands set themselves. In a settings file they would apply to EVERY command
-// (e.g. CLUSTER_ACTION=destroy would turn `npm run all` into a delete), so they are refused there.
+// (e.g. CLUSTER_ACTION=destroy would turn `npm run gcp:all` into a delete), so they are refused there.
 const COMMAND_SWITCHES = [
   'CLUSTER', 'FULL_FLOW', 'CLUSTER_ACTION', 'GCP_SA_DESTROY', 'FORCE_AUTH', 'PROFILE',
   'DO', 'DO_CLUSTER', 'DO_FULL_FLOW', 'DO_ONLY', 'DO_DESTROY', 'AZ', 'AZ_CLUSTER', 'AZ_FULL_FLOW', 'AZ_ONLY',
@@ -24,7 +24,7 @@ for (const f of ENV_FILES) {
   if (misplaced.length) {
     throw new Error(
       `${path.basename(f)} sets ${misplaced.join(', ')} - these are set by the npm commands ` +
-        `(e.g. npm run cluster:destroy sets CLUSTER_ACTION=destroy). Remove them from ${path.basename(f)}.`,
+        `(e.g. npm run gcp:cluster:destroy sets CLUSTER_ACTION=destroy). Remove them from ${path.basename(f)}.`,
     );
   }
 }
@@ -104,7 +104,7 @@ export default defineConfig({
       use: { storageState: AUTH_FILE },
     },
     {
-      // npm run sa:destroy: removes the cluster service account's roles, the account and its local key files.
+      // npm run gcp:credentials:destroy: removes the cluster service account's roles, the account and its local key files.
       name: 'gcp-sa-destroy',
       testMatch: /gcp-sa-destroy\.spec\.ts/,
       dependencies: ['setup'],
@@ -112,7 +112,7 @@ export default defineConfig({
     },
     {
       // GKE cluster pipeline (CLUSTER=1). In the full flow it waits for the key steps above;
-      // `npm run cluster` reuses the key already in output/.
+      // `npm run gcp:cluster` reuses the key already in output/.
       name: 'cluster',
       testMatch: /gke-cluster-pipeline\.spec\.ts/,
       dependencies: fullFlow ? ['gcp-console'] : ['setup'],
@@ -154,8 +154,8 @@ export default defineConfig({
       },
     },
     {
-      // AKS cluster pipeline (AZ_CLUSTER=1). `npm run az:all` gets the credentials first;
-      // `npm run az:cluster` reuses the ones already in output/azure-credentials.json.
+      // AKS cluster pipeline (AZ_CLUSTER=1). `npm run azure:all` gets the credentials first;
+      // `npm run azure:cluster` reuses the ones already in output/azure-credentials.json.
       name: 'az-cluster',
       testMatch: /az-cluster-pipeline\.spec\.ts/,
       dependencies: azFullFlow ? ['az-portal'] : ['setup'],

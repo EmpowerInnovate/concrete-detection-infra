@@ -4,7 +4,7 @@ This repository contains the Infrastructure-as-Code (IaC) workflows and Terrafor
 
 For a detailed visual mapping of the IAM role hierarchy and architecture for GCP, refer to the [Service Account Architecture Diagram](service_account_architecture_diagram.md).
 
-> **Automated (Playwright):** [`e2e/`](e2e/README.md) does the manual GCP Console, DigitalOcean, Azure Portal and AWS Console steps (service account, roles, key; API token, Spaces key; service principal, secret, roles; IAM user, policies, access key) in a real browser, then starts **Deploy Kubernetes Cluster** and follows it. GCP: `cd e2e && npm run all` (one cluster service account + new key + cluster, see [the architecture diagram](service_account_architecture_diagram.md#4-automated-with-playwright-e2e)); DigitalOcean: `cd e2e && npm run do:all`; Azure: `cd e2e && npm run az:all`; AWS: `cd e2e && npm run aws:all`. See [e2e/README.md](e2e/README.md).
+> **Automated (Playwright):** [`e2e/`](e2e/README.md) does the manual GCP Console, DigitalOcean, Azure Portal and AWS Console steps (service account, roles, key; API token, Spaces key; service principal, secret, roles; IAM user, policies, access key) in a real browser, then starts **Deploy Kubernetes Cluster** and follows it. GCP: `cd e2e && npm run gcp:all` (one cluster service account + new key + cluster, see [the architecture diagram](service_account_architecture_diagram.md#4-automated-with-playwright-e2e)); DigitalOcean: `cd e2e && npm run do:all`; Azure: `cd e2e && npm run azure:all`; AWS: `cd e2e && npm run aws:all`. See [e2e/README.md](e2e/README.md).
 
 ---
 
@@ -23,7 +23,7 @@ For a detailed visual mapping of the IAM role hierarchy and architecture for GCP
 
 ### For GCP:
 1. A **GCP Project** created (e.g., `concrete-detection-8`).
-2. *(Manual path only - not needed with `cd e2e && npm run all`)* A **Main Admin Service Account** key with required admin roles (`Owner`, `Project IAM Admin`, `Service Account Admin`, `Service Account Key Admin`, `Service Usage Admin`).
+2. *(Manual path only - not needed with `cd e2e && npm run gcp:all`)* A **Main Admin Service Account** key with required admin roles (`Owner`, `Project IAM Admin`, `Service Account Admin`, `Service Account Key Admin`, `Service Usage Admin`).
 3. A **GCS Bucket** manually created to hold Terraform state files (default name: `crack-detection-terraform`).
 
 ### For DigitalOcean:
@@ -52,7 +52,7 @@ Deploying the infrastructure is done in two phases using Gitea / GitHub Actions 
 
 #### Option A: Google Cloud (GCP)
 
-> **Automated (replaces Phase 1 and the cluster step):** `cd e2e && npm run all` creates **one** cluster service account in the Console (Kubernetes Engine Admin, Compute Admin, Service Account User, Storage Admin, DNS Administrator - no admin account, no Setup GCP Service Account run), a new JSON key + base64, the state bucket, and starts the cluster pipeline with that key. See [section 4 of the architecture diagram](service_account_architecture_diagram.md#4-automated-with-playwright-e2e).
+> **Automated (replaces Phase 1 and the cluster step):** `cd e2e && npm run gcp:all` creates **one** cluster service account in the Console (Kubernetes Engine Admin, Compute Admin, Service Account User, Storage Admin, DNS Administrator - no admin account, no Setup GCP Service Account run), a new JSON key + base64, the state bucket, and starts the cluster pipeline with that key. See [section 4 of the architecture diagram](service_account_architecture_diagram.md#4-automated-with-playwright-e2e).
 
 1. Navigate to the **Actions** tab in the Gitea/GitHub interface.
 2. Select the **`Setup GCP Service Account`** workflow.

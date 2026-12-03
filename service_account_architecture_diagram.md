@@ -136,9 +136,9 @@ No Owner, no Service Account Admin, no Service Account Key Admin.
 
 | Command (run from `e2e/`) | What it does |
 | :--- | :--- |
-| `npm run all` | Turns on the required APIs, creates or reuses the service account (`SA_ID` in `e2e/.env.gcp`) with the 5 roles, creates a **new JSON key every run** (older keys the test made are deleted), writes the single-line base64, creates the Terraform state bucket if missing, then starts **Deploy Kubernetes Cluster** with that key filled in and follows it until the GKE cluster is ready. |
-| `npm run main-sa` | Only the account, roles, key and bucket (no cluster). `npm run cluster` then creates the cluster with that key. |
-| `npm run cluster:destroy` | Deletes the GKE cluster with the same pipeline (`action = destroy`). |
-| `npm run sa:destroy` | After the cluster is gone: removes the service account's 5 role bindings, deletes the account (and so all its keys) and the local key files. The state bucket is kept; `npm run all` creates everything again. |
+| `npm run gcp:all` | Turns on the required APIs, creates or reuses the service account (`SA_ID` in `e2e/.env.gcp`) with the 5 roles, creates a **new JSON key every run** (older keys the test made are deleted), writes the single-line base64, creates the Terraform state bucket if missing, then starts **Deploy Kubernetes Cluster** with that key filled in and follows it until the GKE cluster is ready. |
+| `npm run gcp:credentials` | Only the account, roles, key and bucket (no cluster). `npm run gcp:cluster` then creates the cluster with that key. |
+| `npm run gcp:cluster:destroy` | Deletes the GKE cluster with the same pipeline (`action = destroy`). |
+| `npm run gcp:credentials:destroy` | After the cluster is gone: removes the service account's 5 role bindings, deletes the account (and so all its keys) and the local key files. The state bucket is kept; `npm run gcp:all` creates everything again. |
 
 You sign in to Google and GitHub yourself when the terminal says **ACTION NEEDED**; the GitHub **Run workflow** form is pre-filled with the key. Details: [e2e/README.md](e2e/README.md), section 6.

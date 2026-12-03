@@ -13,22 +13,22 @@ import { keyWorks } from '../lib/gcs';
  * Then follows the run until the GKE cluster is created (or destroyed with CLUSTER_ACTION=destroy).
  * Only creates the cluster - deploying the app is a separate step.
  *
- * The key is the one npm run main-sa just created for the cluster service account (SA_ID) - checked to
+ * The key is the one npm run gcp:credentials just created for the cluster service account (SA_ID) - checked to
  * belong to that account and project, and to be accepted by Google - and it is filled into
  * gcp_sa_key_base64 by the test, never by hand.
  *
- * Runs only with CLUSTER=1 (npm run all / npm run cluster / npm run cluster:destroy).
+ * Runs only with CLUSTER=1 (npm run gcp:all / npm run gcp:cluster / npm run gcp:cluster:destroy).
  */
 
-test.skip(!clusterCfg.enabled, 'Cluster pipeline runs only with CLUSTER=1 (npm run all / npm run cluster)');
+test.skip(!clusterCfg.enabled, 'Cluster pipeline runs only with CLUSTER=1 (npm run gcp:all / npm run gcp:cluster)');
 
 test(`${clusterCfg.action} GKE cluster "${clusterCfg.clusterName}" with the deploy pipeline`, async ({ page }) => {
   test.setTimeout(clusterCfg.timeoutMs + githubCfg.manualWaitMs + 10 * 60_000);
 
   const accountId = cfg.saId;
-  if (!cfg.isRealAccount) throw new Error('Set SA_ID in .env.gcp to the cluster service account (made by npm run main-sa).');
+  if (!cfg.isRealAccount) throw new Error('Set SA_ID in .env.gcp to the cluster service account (made by npm run gcp:credentials).');
   const b64File = keyFiles(accountId).b64;
-  if (!fs.existsSync(b64File)) throw new Error(`${b64File} not found. Create the account and its key first: npm run main-sa (or npm run all).`);
+  if (!fs.existsSync(b64File)) throw new Error(`${b64File} not found. Create the account and its key first: npm run gcp:credentials (or npm run gcp:all).`);
   const keyBase64 = fs.readFileSync(b64File, 'utf8').trim();
   const key = JSON.parse(Buffer.from(keyBase64, 'base64').toString('utf8'));
   expect(key.client_email, `${b64File} belongs to another account`).toBe(emailOf(accountId));
@@ -37,7 +37,7 @@ test(`${clusterCfg.action} GKE cluster "${clusterCfg.clusterName}" with the depl
   if (fs.existsSync(json) && !(await keyWorks(json, 2))) {
     throw new Error(
       `Google rejects the key of ${key.client_email} (deleted, disabled or expired) - the pipeline would fail with "Invalid JWT Signature". ` +
-        'Run `npm run main-sa` again: it creates a new key.',
+        'Run `npm run gcp:credentials` again: it creates a new key.',
     );
   }
   console.log(`Using the key of ${key.client_email}`);

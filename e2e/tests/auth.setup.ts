@@ -9,7 +9,7 @@ import { SIGN_IN_WAIT_MS, githubUser, saveSession, waitForAwsSignIn, waitForAzur
  * nothing is asked. Otherwise the terminal says "ACTION NEEDED", you sign in in the Chrome
  * window, and the session is saved for the real tests to reuse.
  *
- * `npm run auth` forces a fresh sign-in (FORCE_AUTH=1); `npm run do:auth` / `npm run az:auth` / `npm run aws:auth` do the same for
+ * `npm run gcp:auth` forces a fresh sign-in (FORCE_AUTH=1); `npm run do:auth` / `npm run azure:auth` / `npm run aws:auth` do the same for
  * DigitalOcean / Azure / AWS, which are otherwise signed in to only when something has to be created there.
  */
 
@@ -57,7 +57,7 @@ setup('sign in to DigitalOcean', async ({ browser }) => {
 });
 
 setup('sign in to the Azure Portal', async ({ browser }) => {
-  setup.skip(!(azCfg.needed && process.env.FORCE_AUTH), 'Azure sign-in happens on demand (npm run az:auth forces it)');
+  setup.skip(!(azCfg.needed && process.env.FORCE_AUTH), 'Azure sign-in happens on demand (npm run azure:auth forces it)');
   setup.setTimeout(SIGN_IN_WAIT_MS + 2 * 60_000);
   const context = await browser.newContext({ storageState: savedState(AZ_AUTH_FILE) });
   const page = await context.newPage();

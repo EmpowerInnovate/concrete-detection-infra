@@ -8,7 +8,7 @@ import { createOrReuseJsonKey } from '../lib/keys';
 import { announce } from '../lib/signin';
 
 /**
- * npm run main-sa: everything the GKE cluster pipeline needs, done in the GCP Console as you:
+ * npm run gcp:credentials: everything the GKE cluster pipeline needs, done in the GCP Console as you:
  *   0. Required APIs on (IAM, Compute, Kubernetes Engine, Container Registry, Storage, Cloud DNS, ...).
  *   1. ONE cluster service account (SA_ID) with Kubernetes Engine Admin, Compute Admin, Service Account
  *      User, Storage Admin and DNS Administrator - no Owner, no Service Account Admin.

@@ -30,10 +30,10 @@ This Terraform configuration sets up the GKE cluster and related resources for t
 Instead of the manual steps, the tests in [`e2e/`](../e2e/README.md) do everything up to a running cluster (run from `e2e/`):
 
 ```bash
-npm run all               # APIs on -> cluster service account + 5 roles -> new JSON key -> base64 -> state bucket -> GKE cluster
-npm run main-sa           # only the account, key and bucket (no cluster); npm run cluster then creates the cluster
-npm run cluster:destroy   # delete the GKE cluster
-npm run sa:destroy        # then: delete the service account (roles, account, local key files); the bucket stays
+npm run gcp:all               # APIs on -> cluster service account + 5 roles -> new JSON key -> base64 -> state bucket -> GKE cluster
+npm run gcp:credentials           # only the account, key and bucket (no cluster); npm run gcp:cluster then creates the cluster
+npm run gcp:cluster:destroy   # delete the GKE cluster
+npm run gcp:credentials:destroy        # then: delete the service account (roles, account, local key files); the bucket stays
 ```
 
 The cluster is created by the **Deploy Kubernetes Cluster** pipeline with that one service account's key (Kubernetes Engine Admin, Compute Admin, Service Account User, Storage Admin, DNS Administrator), see [service_account_architecture_diagram.md](../service_account_architecture_diagram.md).

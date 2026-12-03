@@ -3,7 +3,7 @@ import fs from 'node:fs';
 
 /**
  * Terraform state bucket (GCP_BACKEND_BUCKET) through the Cloud Storage JSON API, signed in as the main
- * admin service account with the key that npm run main-sa just downloaded (it has Owner on the project).
+ * admin service account with the key that npm run gcp:credentials just downloaded (it has Owner on the project).
  */
 
 type Key = { client_email: string; private_key: string; token_uri?: string };

@@ -7,19 +7,19 @@ import { accessToken } from '../lib/gcs';
 import { announce } from '../lib/signin';
 
 /**
- * npm run sa:destroy (alias gcp:sa:destroy) - the opposite of npm run main-sa, for the cluster
+ * npm run gcp:credentials:destroy - the opposite of npm run gcp:credentials, for the cluster
  * service account SA_ID:
- *   1. Refuses while the GKE cluster CLUSTER_NAME still exists (run npm run cluster:destroy first):
+ *   1. Refuses while the GKE cluster CLUSTER_NAME still exists (run npm run gcp:cluster:destroy first):
  *      without this account's key the pipeline could no longer delete the cluster.
  *   2. Removes the account's 5 project role bindings (IAM page -> Edit principal), so no
  *      "deleted:serviceAccount:..." entries stay behind.
  *   3. Deletes the account (IAM & Admin -> Service accounts), which invalidates all its keys.
  *   4. Removes output/<SA_ID>-key.json, the .b64 copy and the key history.
- * The state bucket is kept. The next npm run all (or main-sa) creates the account again with its
+ * The state bucket is kept. The next npm run gcp:all (or gcp:credentials) creates the account again with its
  * roles, a new key and the base64.
  */
 
-test.skip(process.env.GCP_SA_DESTROY !== '1', 'Runs only with npm run sa:destroy');
+test.skip(process.env.GCP_SA_DESTROY !== '1', 'Runs only with npm run gcp:credentials:destroy');
 
 const roleNames = REQUIRED_ROLES.map((r) => r.name);
 const roleIds = REQUIRED_ROLES.map((r) => r.id);
@@ -49,8 +49,8 @@ test(`delete the cluster service account "${cfg.saId}" (roles, account, local ke
     const names = await clusterNames(files.json);
     if (names?.includes(clusterCfg.clusterName) && process.env.FORCE_SA_DESTROY !== 'true') {
       throw new Error(
-        `Cluster "${clusterCfg.clusterName}" still exists in ${cfg.projectId}. Delete it first with npm run cluster:destroy ` +
-          '(it needs this account\'s key), then run npm run sa:destroy again. FORCE_SA_DESTROY=true skips this check.',
+        `Cluster "${clusterCfg.clusterName}" still exists in ${cfg.projectId}. Delete it first with npm run gcp:cluster:destroy ` +
+          '(it needs this account\'s key), then run npm run gcp:credentials:destroy again. FORCE_SA_DESTROY=true skips this check.',
       );
     }
     console.log(
@@ -103,6 +103,6 @@ test(`delete the cluster service account "${cfg.saId}" (roles, account, local ke
   for (const f of [files.json, files.b64, `${files.json}.history.json`]) fs.rmSync(f, { force: true });
   console.log(
     `Deleted ${cfg.saEmail} and its local key files. The state bucket is kept. ` +
-      'npm run all (or main-sa) creates the account again with its roles and a new key.',
+      'npm run gcp:all (or gcp:credentials) creates the account again with its roles and a new key.',
   );
 });

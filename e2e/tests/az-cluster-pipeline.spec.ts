@@ -9,10 +9,10 @@ import { expectValidCredentials, loadCredentials } from '../lib/azure';
  * CLUSTER_ACTION=destroy). The cluster gets its own resource group "<cluster_name>-rg".
  *
  * By default (GITHUB_FORM=manual) the form is pre-filled and the test WAITS for you to check it and
- * click "Run workflow"; GITHUB_FORM=auto submits it. Runs only with AZ_CLUSTER=1 (npm run az:*).
+ * click "Run workflow"; GITHUB_FORM=auto submits it. Runs only with AZ_CLUSTER=1 (npm run azure:*).
  */
 
-test.skip(!azCfg.clusterEnabled, 'Azure cluster pipeline runs only with AZ_CLUSTER=1 (npm run az:all / az:cluster)');
+test.skip(!azCfg.clusterEnabled, 'Azure cluster pipeline runs only with AZ_CLUSTER=1 (npm run azure:all / azure:cluster)');
 
 test(`${azCfg.action} AKS cluster "${azCfg.clusterName}" with the deploy pipeline`, async ({ page }) => {
   test.setTimeout(azCfg.timeoutMs + githubCfg.manualWaitMs + 10 * 60_000);
@@ -21,7 +21,7 @@ test(`${azCfg.action} AKS cluster "${azCfg.clusterName}" with the deploy pipelin
   try {
     expectValidCredentials(creds);
   } catch {
-    throw new Error(`${azCfg.credentialsFile} is missing or incomplete. Create the credentials first: npm run az:all (or npm run az:credentials).`);
+    throw new Error(`${azCfg.credentialsFile} is missing or incomplete. Create the credentials first: npm run azure:all (or npm run azure:credentials).`);
   }
 
   const gh = new GitHubActions(page, githubCfg.repo);

@@ -21,7 +21,7 @@ const flag = (name: string, fallback: boolean) => {
 };
 
 /**
- * Roles of the ONE service account the cluster pipeline uses (created by npm run main-sa in the
+ * Roles of the ONE service account the cluster pipeline uses (created by npm run gcp:credentials in the
  * Console): enough to create/delete the GKE cluster with Terraform and to deploy the app - no Owner,
  * no Service Account Admin / Key Admin. `name` is the title in the Console role picker; `id` the IAM role.
  */
@@ -36,7 +36,7 @@ export const REQUIRED_ROLES = [
 const runId = process.env.E2E_RUN_ID ?? Date.now().toString(36);
 /** DigitalOcean-only runs (npm run do:*) don't need any GCP settings. */
 export const doOnly = process.env.DO_ONLY === '1';
-/** Azure-only runs (npm run az:*) don't need any GCP settings either. */
+/** Azure-only runs (npm run azure:*) don't need any GCP settings either. */
 export const azOnly = process.env.AZ_ONLY === '1';
 /** True for runs that never touch GCP (no GCP_PROJECT_ID, no Google sign-in). */
 export const awsOnly = process.env.AWS_ONLY === '1';
@@ -70,12 +70,12 @@ export const cfg = {
   /** Headed by default so you can see the browser and sign in when asked. */
   headless: flag('HEADLESS', false),
   /**
-   * APIs npm run main-sa turns on in the Console (a new project has them off): IAM for the account,
+   * APIs npm run gcp:credentials turns on in the Console (a new project has them off): IAM for the account,
    * Compute/Kubernetes Engine/Container Registry/Storage for the cluster, Cloud DNS for the app.
    */
   requiredApis: (process.env.GCP_REQUIRED_APIS?.trim() || 'iam.googleapis.com,cloudresourcemanager.googleapis.com,serviceusage.googleapis.com,compute.googleapis.com,container.googleapis.com,containerregistry.googleapis.com,storage.googleapis.com,dns.googleapis.com')
     .split(',').map((a) => a.trim()).filter(Boolean),
-  /** Create the Terraform state bucket (GCP_BACKEND_BUCKET) if it doesn't exist (npm run main-sa). */
+  /** Create the Terraform state bucket (GCP_BACKEND_BUCKET) if it doesn't exist (npm run gcp:credentials). */
   createBackendBucket: flag('CREATE_BACKEND_BUCKET', true),
   /** Location for a new state bucket: a region (us-central1) or multi-region (US). */
   bucketLocation: process.env.GCP_BUCKET_LOCATION?.trim() || 'us-central1',
@@ -122,7 +122,7 @@ export const githubCfg = {
 
 /** Settings for tests/gke-cluster-pipeline.spec.ts. Only read when that test runs. */
 export const clusterCfg = {
-  /** Set by `npm run cluster` / `npm run all`; without it the cluster test is skipped. */
+  /** Set by `npm run gcp:cluster` / `npm run gcp:all`; without it the cluster test is skipped. */
   enabled: process.env.CLUSTER === '1',
   workflowFile: process.env.CLUSTER_WORKFLOW_FILE?.trim() || 'deploy-kubernetes-cluster.yaml',
   action: process.env.CLUSTER_ACTION?.trim() || 'apply',
@@ -191,7 +191,7 @@ export const doCfg = {
 export const azCfg = {
   /** Portal sign-in is only needed when something has to be created or assigned. */
   needed: process.env.AZ === '1',
-  /** Set by npm run az:all / az:cluster / az:cluster:destroy. */
+  /** Set by npm run azure:all / azure:cluster / azure:cluster:destroy. */
   clusterEnabled: process.env.AZ_CLUSTER === '1',
   action: process.env.CLUSTER_ACTION?.trim() || 'apply',
   /** Required for the Azure commands. Azure Portal -> Subscriptions -> Subscription ID. */

@@ -40,7 +40,7 @@ export async function waitForGoogleSignIn(page: Page): Promise<boolean> {
   if (onGoogleConsole(page)) return false;
 
   if (headless()) {
-    throw new Error('Google session expired or missing. Run `npm run auth` in e2e/ (or run with HEADLESS=false) and sign in.');
+    throw new Error('Google session expired or missing. Run `npm run gcp:auth` in e2e/ (or run with HEADLESS=false) and sign in.');
   }
   await page.bringToFront();
   announce([
@@ -71,7 +71,7 @@ export async function waitForGitHubSignIn(page: Page, repo: string): Promise<boo
   if (await githubUser(page)) return false;
 
   if (headless()) {
-    throw new Error('GitHub session expired or missing. Run `npm run auth` in e2e/ (or run with HEADLESS=false) and sign in.');
+    throw new Error('GitHub session expired or missing. Run `npm run gcp:auth` in e2e/ (or run with HEADLESS=false) and sign in.');
   }
   await page.goto('https://github.com/login', { waitUntil: 'domcontentloaded' });
   await page.bringToFront();
@@ -141,7 +141,7 @@ export async function waitForAzureSignIn(page: Page): Promise<boolean> {
   if (onAzurePortal(page)) return false;
 
   if (headless()) {
-    throw new Error('Azure session expired or missing. Run `npm run az:auth` in e2e/ (or run with HEADLESS=false) and sign in.');
+    throw new Error('Azure session expired or missing. Run `npm run azure:auth` in e2e/ (or run with HEADLESS=false) and sign in.');
   }
   await page.bringToFront();
   announce([

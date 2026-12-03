@@ -5,7 +5,7 @@ import path from 'node:path';
  * Profiles let you keep several accounts side by side (e.g. empowerinnovate and maheshrajannan, or two
  * GCP projects) without them overwriting each other:
  *
- *   PROFILE=mahesh npm run main-sa
+ *   PROFILE=mahesh npm run gcp:credentials
  *
  * reads .env.mahesh + .env.mahesh.<cloud> instead of .env + .env.<cloud>, and keeps that profile's cloud sign-ins in .auth/mahesh/ and its
  * keys and credentials in output/mahesh/. Without PROFILE everything works as before (.env, .auth/, output/).

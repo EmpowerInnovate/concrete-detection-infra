@@ -14,7 +14,7 @@ const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
  * Page object for the IAM & Admin pages of the Google Cloud Console.
  *
  * All Console selectors live here. Google changes this UI from time to time; when a
- * locator stops matching, record the current one with `npm run codegen` and update it here.
+ * locator stops matching, record the current one with `npm run gcp:codegen` and update it here.
  */
 export class GcpConsole {
   constructor(readonly page: Page) {}
@@ -88,7 +88,7 @@ export class GcpConsole {
       if (hit) hit.setAttribute('data-e2e', 'sa-id');
       return !!hit;
     }, slug);
-    if (!tagged) throw new Error('Could not find the "Service account ID" field. Update idInput in lib/gcp-console.ts (npm run codegen).');
+    if (!tagged) throw new Error('Could not find the "Service account ID" field. Update idInput in lib/gcp-console.ts (npm run gcp:codegen).');
   }
 
   /** The Console's inline "already exists / in use" message for the ID. */

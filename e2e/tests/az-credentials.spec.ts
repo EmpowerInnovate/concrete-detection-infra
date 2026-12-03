@@ -20,7 +20,7 @@ import { AZ_AUTH_FILE } from '../lib/paths';
  * when something is missing (you sign in by hand when asked). AZ_NEW_SECRET=true makes a new secret.
  */
 
-test.skip(!azCfg.needed, 'Azure credentials run only with the npm run az:* commands (AZ=1)');
+test.skip(!azCfg.needed, 'Azure credentials run only with the npm run azure:* commands (AZ=1)');
 test.describe.configure({ mode: 'serial' });
 
 async function portal(browser: import('@playwright/test').Browser) {
