@@ -147,13 +147,27 @@ export class GitHubActions {
     await this.page.locator('a[href*="/actions/runs/"]').first().waitFor({ timeout: 15_000 }).catch(() => {});
     const before = await this.runIds();
 
-    await runButton.click();
     // The form is a dialog named "Run workflow" (older GitHub: a dropdown with a form).
-    const dialog = this.page.getByRole('dialog', { name: /run workflow/i });
-    const panel = (await dialog.first().isVisible({ timeout: 15_000 }).catch(() => false))
-      ? dialog.first()
-      : this.page.locator('form[action*="/actions/manual"]').filter({ visible: true }).first();
-    const formOpen = await expect(panel).toBeVisible({ timeout: 30_000 }).then(() => true, () => false);
+    const dialog = this.page.getByRole('dialog', { name: /run workflow/i }).first();
+    const legacyForm = this.page.locator('form[action*="/actions/manual"]').filter({ visible: true }).first();
+    const opened = (l: Locator, timeout: number) => l.waitFor({ state: 'visible', timeout }).then(() => true, () => false);
+    // GitHub renders the button before its click handler is attached, so a click right after the
+    // page loads can do nothing. Click until the form really opens.
+    let panel: Locator = dialog;
+    let formOpen = false;
+    for (let attempt = 1; attempt <= 5 && !formOpen; attempt++) {
+      if (attempt > 1) console.log(`  "Run workflow" form did not open - clicking again (attempt ${attempt}/5)`);
+      await runButton.click();
+      if (await opened(dialog, 8_000)) {
+        panel = dialog;
+        formOpen = true;
+      } else if (await opened(legacyForm, 1_000)) {
+        panel = legacyForm;
+        formOpen = true;
+      } else {
+        await this.page.waitForTimeout(2_000);
+      }
+    }
     if (!formOpen && !opts.manual) throw new Error('The "Run workflow" form did not open.');
 
     const shown = (input: string, value: string) =>
