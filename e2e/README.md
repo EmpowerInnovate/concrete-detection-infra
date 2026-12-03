@@ -506,7 +506,7 @@ The command switches (`CLUSTER`, `CLUSTER_ACTION`, `FULL_FLOW`, `DO…`/`AZ…`/
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `DO_CLUSTER_NAME` | `crack-detection-cluster` | DOKS cluster name |
-| `DO_REGION` | `sfo3` | Region (the pipeline tries others if there's no capacity) |
+| `DO_REGION` | `nyc1` | Region (sfo3/nyc3 often have no capacity; the pipeline tries others if needed) |
 | `DO_TOKEN_NAME` | `Playwright_DO_TOKEN` | Name of a new API token |
 | `DO_TOKEN_EXPIRY` | `90 days` | `30 days`, `60 days`, `90 days`, `1 year` or `No expiry` |
 | `DO_SPACES_KEY_NAME` | `crack-detection-terraform` | Name of a new Spaces key |

@@ -165,8 +165,8 @@ export const doCfg = {
   clusterEnabled: process.env.DO_CLUSTER === '1',
   action: process.env.CLUSTER_ACTION?.trim() || 'apply',
   clusterName: process.env.DO_CLUSTER_NAME?.trim() || 'crack-detection-cluster',
-  /** nyc3 often has no DOKS capacity; the pipeline falls back to other regions by itself. */
-  region: process.env.DO_REGION?.trim() || 'sfo3',
+  /** nyc3/sfo3 often have no DOKS capacity; the pipeline falls back to other regions by itself. */
+  region: process.env.DO_REGION?.trim() || 'nyc1',
   tokenName: process.env.DO_TOKEN_NAME?.trim() || 'Playwright_DO_TOKEN',
   /** As offered in the control panel: 30 days | 60 days | 90 days | 1 year | No expiry */
   tokenExpiry: process.env.DO_TOKEN_EXPIRY?.trim() || '90 days',

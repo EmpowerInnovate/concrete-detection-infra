@@ -122,9 +122,9 @@ on:
         type: string
 
       do_cluster_region:
-        description: "[DO] Region for the DOKS cluster  e.g. sfo3 (nyc3 has no capacity)"
+        description: "[DO] Region for the DOKS cluster  e.g. nyc1 (sfo3/nyc3 often have no capacity)"
         required: false
-        default: "sfo3"
+        default: "nyc1"
         type: string
 
       # ---- Azure inputs (fill these if provider = azure) (7 inputs) ----
@@ -824,15 +824,15 @@ jobs:
             exit 1
           fi
 
-          FALLBACK_REGIONS="sfo3 nyc1 tor1 ams3 fra1 lon1 blr1 sgp1 syd1"
+          FALLBACK_REGIONS="nyc1 tor1 sfo3 ams3 fra1 lon1 blr1 sgp1 syd1"
           for REGION in $FALLBACK_REGIONS; do
             [[ "$REGION" == "$TF_VAR_region" ]] && continue
-            echo "No DOKS capacity in $TF_VAR_region (expected, see collapsed log above), retrying in $REGION..."
+            echo "No DOKS capacity in $TF_VAR_region right now, trying $REGION instead..."
             export TF_VAR_region="$REGION"
             echo "::group::Apply in $REGION"
             if terraform apply -auto-approve 2>&1 | tee apply.log; [[ ${PIPESTATUS[0]} -eq 0 ]]; then
               echo "::endgroup::"
-              echo "::notice::DOKS cluster created in region $REGION (requested region had no capacity)"
+              echo "DOKS cluster created in region $REGION (the requested region had no capacity)."
               exit 0
             fi
             echo "::endgroup::"

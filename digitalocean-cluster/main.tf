@@ -38,11 +38,11 @@ variable "cluster_name" {
   type        = string
 }
 
-# nyc3 currently rejects new DOKS clusters with "region has insufficient
-# capacity" for every node size, so default to sfo3.
+# nyc3 and sfo3 often reject new DOKS clusters with "region has insufficient
+# capacity", so default to nyc1 (the pipeline still falls back to other regions).
 variable "region" {
   description = "DigitalOcean region"
-  default     = "sfo3"
+  default     = "nyc1"
 }
 
 # s-1vcpu-2gb is below DOKS's recommended minimum node size.
