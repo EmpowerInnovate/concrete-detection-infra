@@ -427,6 +427,47 @@ jobs:
           if [ -z "$CLUSTER_NAME" ]; then
             CLUSTER_NAME="crack-detection-cluster"
           fi
+          PROJECT="${{ github.event.inputs.gcp_project_id }}"
+          ZONE="${{ github.event.inputs.gcp_cluster_zone }}"
+          LOCATION="${ZONE%-*}"          # us-central1-a -> us-central1
+          LOCATION="${LOCATION:-us-central1}"
+
+          # GCS bucket names are global. Make sure the state bucket exists in THIS project and the
+          # service account can use it, instead of failing later with a 403 from terraform init.
+          bucket_state() {   # prints: ok | missing | forbidden
+            local out
+            if out=$(gcloud storage buckets describe "gs://$1" --project "$PROJECT" --format='value(name)' 2>&1); then
+              echo ok
+            elif grep -qiE '404|not found|does not exist' <<<"$out"; then
+              echo missing
+            else
+              echo forbidden
+            fi
+          }
+          create_bucket() {
+            echo "Creating state bucket gs://$1 in project $PROJECT ($LOCATION)..."
+            gcloud storage buckets create "gs://$1" --project "$PROJECT" --location "$LOCATION" \
+              --uniform-bucket-level-access --public-access-prevention
+            gcloud storage buckets update "gs://$1" --versioning
+          }
+
+          STATE=$(bucket_state "$BUCKET")
+          echo "State bucket gs://$BUCKET: $STATE"
+          if [ "$STATE" = "missing" ]; then
+            create_bucket "$BUCKET"
+          elif [ "$STATE" = "forbidden" ]; then
+            # The name belongs to another project (or this account has no access to it). Use a bucket
+            # named after this project instead - always the same name, so apply and destroy agree.
+            FALLBACK="${PROJECT}-terraform-state"
+            echo "::warning::gs://$BUCKET is not usable by this service account in project $PROJECT (it belongs to another project, or the account lacks storage access). Using gs://$FALLBACK instead. To use your own name, set gcp_backend_bucket=custom and gcp_custom_backend_bucket=<unique name>."
+            BUCKET="$FALLBACK"
+            case "$(bucket_state "$BUCKET")" in
+              ok) echo "gs://$BUCKET exists - using it." ;;
+              missing) create_bucket "$BUCKET" ;;
+              *) echo "::error::Cannot use gs://$BUCKET either. Give the service account the Storage Admin role on project $PROJECT."; exit 1 ;;
+            esac
+          fi
+
           echo "Initializing Terraform GCS backend with bucket=$BUCKET and prefix=gke/$CLUSTER_NAME"
           terraform init -input=false -backend-config="bucket=$BUCKET" -backend-config="prefix=gke/$CLUSTER_NAME"
         working-directory: ${{ steps.setdir.outputs.dir }}
@@ -803,6 +844,28 @@ jobs:
           echo "::error::Every region returned 'insufficient capacity'. This is an account restriction, not a region one: check the 'Check DigitalOcean account status' step, verify billing/payment method, and open a DigitalOcean support ticket to enable Kubernetes or raise limits."
           exit 1
         working-directory: ${{ steps.setdir.outputs.dir }}
+
+      # ==== GCP: when the apply fails, print WHY GKE failed (Terraform only says "Failed to create cluster") ====
+      - name: Show GKE failure reason (GCP)
+        if: ${{ failure() && github.event.inputs.action == 'apply' && github.event.inputs.provider == 'gcp' }}
+        continue-on-error: true
+        run: |
+          PROJECT="${{ github.event.inputs.gcp_project_id }}"
+          ZONE="${{ github.event.inputs.gcp_cluster_zone }}"
+          NAME="${{ github.event.inputs.cluster_name }}"
+          echo "== Cluster status =="
+          gcloud container clusters describe "$NAME" --zone "$ZONE" --project "$PROJECT" \
+            --format="table(status,statusMessage)" 2>&1 || true
+          echo "== Recent GKE operations (errors) =="
+          gcloud container operations list --zone "$ZONE" --project "$PROJECT" --sort-by="~startTime" --limit=5 \
+            --format="table(name,operationType,status,statusMessage,error.message)" 2>&1 || true
+          OP=$(gcloud container operations list --zone "$ZONE" --project "$PROJECT" --sort-by="~startTime" --limit=1 --format="value(name)" 2>/dev/null)
+          [ -n "$OP" ] && gcloud container operations describe "$OP" --zone "$ZONE" --project "$PROJECT" \
+            --format="yaml(status,statusMessage,error,clusterConditions,nodepoolConditions)" 2>&1 || true
+          echo "== Default compute service account (nodes use it) =="
+          PN=$(gcloud projects describe "$PROJECT" --format="value(projectNumber)" 2>/dev/null)
+          gcloud iam service-accounts describe "${PN}-compute@developer.gserviceaccount.com" --project "$PROJECT" \
+            --format="table(email,disabled)" 2>&1 || echo "::warning::The default compute service account ${PN}-compute@developer.gserviceaccount.com is missing or not visible - GKE nodes cannot start without it."
 
       # ==== Pre-destroy: clean up DO LoadBalancers and Volumes via DO API (no kubectl needed) ====
       - name: Install doctl (DO pre-destroy cleanup)
