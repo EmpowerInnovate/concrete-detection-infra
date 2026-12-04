@@ -14,6 +14,8 @@ export type AzureCredentials = {
   clientId?: string;
   clientSecret?: string;
   storageAccount?: string;
+  /** Resource group that holds the Terraform state storage account. */
+  stateResourceGroup?: string;
 };
 
 export const GUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
@@ -163,6 +165,84 @@ export async function storageAccountStatus(token: string, subscriptionId: string
     token, `/subscriptions/${subscriptionId}/providers/Microsoft.Storage/checkNameAvailability?api-version=2023-01-01`,
     { method: 'POST', body: JSON.stringify({ name, type: 'Microsoft.Storage/storageAccounts' }) });
   return check.body.nameAvailable ? 'free' : 'taken';
+}
+
+/** Resource group of an existing storage account in this subscription (read from its ID). */
+export async function storageAccountGroup(token: string, subscriptionId: string, name: string): Promise<string | undefined> {
+  const list = await arm<{ value?: { name: string; id: string }[] }>(
+    token, `/subscriptions/${subscriptionId}/providers/Microsoft.Storage/storageAccounts?api-version=2023-01-01`);
+  const id = (list.body.value ?? []).find((a) => a.name === name)?.id;
+  return id?.match(/\/resourceGroups\/([^/]+)\//i)?.[1];
+}
+
+const armError = (r: { status: number; body: unknown }) => {
+  const e = (r.body as { error?: { code?: string; message?: string } }).error;
+  return `${r.status} ${e?.code ?? ''}: ${e?.message ?? JSON.stringify(r.body).slice(0, 300)}`;
+};
+
+/**
+ * Creates the Terraform state backend the way the pipeline does, as the service principal:
+ * resource group -> storage account (Standard_LRS, StorageV2, TLS 1.2, no public blobs) -> "tfstate"
+ * container. Steps that already exist are skipped. Returns the storage account's resource group.
+ */
+export async function ensureStateBackend(
+  token: string, subscriptionId: string, account: string, group: string, location: string,
+): Promise<{ group: string; created: string[] }> {
+  const sub = `/subscriptions/${subscriptionId}`;
+  const created: string[] = [];
+  const existingGroup = await storageAccountGroup(token, subscriptionId, account);
+  const rg = existingGroup ?? group;
+
+  if (!existingGroup) {
+    // A new subscription may not have the Storage provider registered yet.
+    const prov = await arm<{ registrationState?: string }>(token, `${sub}/providers/Microsoft.Storage?api-version=2021-04-01`);
+    if (prov.body.registrationState !== 'Registered') {
+      await arm(token, `${sub}/providers/Microsoft.Storage/register?api-version=2021-04-01`, { method: 'POST' });
+      for (let i = 0; i < 36; i++) {
+        const p = await arm<{ registrationState?: string }>(token, `${sub}/providers/Microsoft.Storage?api-version=2021-04-01`);
+        if (p.body.registrationState === 'Registered') break;
+        await new Promise((r) => setTimeout(r, 5_000));
+      }
+    }
+
+    const g = await arm(token, `${sub}/resourcegroups/${rg}?api-version=2021-04-01`);
+    if (g.status === 404) {
+      const made = await arm(token, `${sub}/resourcegroups/${rg}?api-version=2021-04-01`, {
+        method: 'PUT', body: JSON.stringify({ location, tags: { Environment: 'production', Project: 'crack-detection' } }),
+      });
+      if (made.status !== 200 && made.status !== 201) throw new Error(`Could not create resource group "${rg}": ${armError(made)}`);
+      created.push(`resource group ${rg}`);
+    }
+
+    const sa = await arm(token, `${sub}/resourceGroups/${rg}/providers/Microsoft.Storage/storageAccounts/${account}?api-version=2023-01-01`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        location, kind: 'StorageV2', sku: { name: 'Standard_LRS' },
+        properties: { minimumTlsVersion: 'TLS1_2', allowBlobPublicAccess: false, supportsHttpsTrafficOnly: true },
+      }),
+    });
+    if (![200, 201, 202].includes(sa.status)) throw new Error(`Could not create storage account "${account}": ${armError(sa)}`);
+    // Creation is asynchronous: wait until it reports Succeeded.
+    for (let i = 0; i < 60; i++) {
+      const s = await arm<{ properties?: { provisioningState?: string } }>(
+        token, `${sub}/resourceGroups/${rg}/providers/Microsoft.Storage/storageAccounts/${account}?api-version=2023-01-01`);
+      if (s.body.properties?.provisioningState === 'Succeeded') break;
+      if (i === 59) throw new Error(`Storage account "${account}" was not ready after 5 minutes.`);
+      await new Promise((r) => setTimeout(r, 5_000));
+    }
+    created.push(`storage account ${account}`);
+  }
+
+  const containerPath = `${sub}/resourceGroups/${rg}/providers/Microsoft.Storage/storageAccounts/${account}/blobServices/default/containers/tfstate?api-version=2023-01-01`;
+  const c = await arm(token, containerPath);
+  if (c.status === 404) {
+    const made = await arm(token, containerPath, { method: 'PUT', body: JSON.stringify({ properties: { publicAccess: 'None' } }) });
+    if (made.status !== 200 && made.status !== 201) throw new Error(`Could not create the "tfstate" container in "${account}": ${armError(made)}`);
+    created.push('container tfstate');
+  } else if (c.status !== 200) {
+    throw new Error(`Could not read the "tfstate" container in "${account}": ${armError(c)}`);
+  }
+  return { group: rg, created };
 }
 
 // ---------------------------------------------------------------- Azure Portal

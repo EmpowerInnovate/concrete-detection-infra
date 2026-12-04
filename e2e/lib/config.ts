@@ -206,9 +206,11 @@ export const azCfg = {
   location: process.env.AZ_LOCATION?.trim() || 'eastus',
   /** Resource group for the AKS cluster. Empty = the pipeline creates "<cluster_name>-rg". */
   resourceGroup: process.env.AZ_RESOURCE_GROUP?.trim() || '',
-  /** Terraform state storage account (3-24 lowercase letters/digits, globally unique). The pipeline
-   *  creates it with its resource group and tfstate container if missing. Empty = derived from the subscription. */
+  /** Terraform state storage account (3-24 lowercase letters/digits, globally unique). azure:credentials
+   *  creates it (with its resource group and tfstate container) if missing. Empty = derived from the subscription. */
   storageAccount: process.env.AZ_STORAGE_ACCOUNT?.trim() || '',
+  /** Resource group for the state storage account (used only when the account is created). */
+  stateResourceGroup: process.env.AZ_STATE_RESOURCE_GROUP?.trim() || 'crack-detection-tfstate-rg',
   /** Always create a new client secret, even if the saved one still works. */
   newSecret: flag('AZ_NEW_SECRET', false),
   credentialsFile: path.join(OUTPUT_DIR, 'azure-credentials.json'),
@@ -233,7 +235,7 @@ export const awsCfg = {
   clusterName: process.env.AWS_CLUSTER_NAME?.trim() || 'crack-detection-cluster',
   region: process.env.AWS_REGION?.trim() || 'us-east-1',
   /** Terraform state bucket (globally unique). Empty = crack-detection-tfstate-<account id>, like
-   *  aws-iam-user/bootstrap-aws.sh. The pipeline creates the bucket and the lock table if missing. */
+   *  aws-iam-user/bootstrap-aws.sh. aws:credentials creates the bucket and the lock table if missing. */
   stateBucket: process.env.AWS_STATE_BUCKET?.trim() || '',
   /** Always create a new access key, even if the saved one still works. */
   newKey: flag('AWS_NEW_KEY', false),

@@ -50,6 +50,8 @@ export function sigv4(o: {
   accessKeyId: string;
   secretAccessKey: string;
   now?: Date;
+  /** Extra headers to sign and send (e.g. x-amz-target, content-type). Names in lower case. */
+  headers?: Record<string, string>;
 }): Record<string, string> {
   const u = new URL(o.url);
   const amzDate = (o.now ?? new Date()).toISOString().replace(/[:-]|\.\d{3}/g, '');
@@ -60,8 +62,11 @@ export function sigv4(o: {
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     .map(([k, v]) => `${k}=${v}`)
     .join('&');
-  const canonicalHeaders = `host:${u.host}\nx-amz-content-sha256:${payloadHash}\nx-amz-date:${amzDate}\n`;
-  const signedHeaders = 'host;x-amz-content-sha256;x-amz-date';
+  const all: Record<string, string> = { ...(o.headers ?? {}), host: u.host, 'x-amz-content-sha256': payloadHash, 'x-amz-date': amzDate };
+  const names = Object.keys(all).map((k) => k.toLowerCase()).sort();
+  const lower = Object.fromEntries(Object.entries(all).map(([k, v]) => [k.toLowerCase(), v.trim()]));
+  const canonicalHeaders = names.map((k) => `${k}:${lower[k]}\n`).join('');
+  const signedHeaders = names.join(';');
   const canonicalRequest = [o.method, u.pathname || '/', query, canonicalHeaders, signedHeaders, payloadHash].join('\n');
   const scope = `${date}/${o.region}/${o.service}/aws4_request`;
   const stringToSign = ['AWS4-HMAC-SHA256', amzDate, scope, crypto.createHash('sha256').update(canonicalRequest).digest('hex')].join('\n');
@@ -70,6 +75,7 @@ export function sigv4(o: {
   for (const part of [o.region, o.service, 'aws4_request']) k = hmac(k, part);
   const signature = crypto.createHmac('sha256', k).update(stringToSign).digest('hex');
   return {
+    ...(o.headers ?? {}),
     'x-amz-date': amzDate,
     'x-amz-content-sha256': payloadHash,
     authorization: `AWS4-HMAC-SHA256 Credential=${o.accessKeyId}/${scope}, SignedHeaders=${signedHeaders}, Signature=${signature}`,
@@ -142,6 +148,80 @@ export async function bucketStatus(c: AwsCredentials, bucket: string): Promise<'
     return 'taken';
   }
   return 'taken';
+}
+
+/** Region the bucket lives in (S3 says so in x-amz-bucket-region), or undefined if it can't be read. */
+export async function bucketRegion(c: AwsCredentials, bucket: string): Promise<string | undefined> {
+  const url = `https://s3.us-east-1.amazonaws.com/${bucket}`;
+  const headers = sigv4({ method: 'HEAD', url, region: 'us-east-1', service: 's3', accessKeyId: c.accessKeyId!, secretAccessKey: c.secretAccessKey! });
+  const r = await fetchRetry(url, { method: 'HEAD', headers });
+  return r.headers.get('x-amz-bucket-region') ?? undefined;
+}
+
+/** One signed S3 REST call (path-style URL in `region`). Returns status and body text. */
+async function s3(c: AwsCredentials, method: string, region: string, pathAndQuery: string, body = '') {
+  const url = `https://s3.${region}.amazonaws.com/${pathAndQuery}`;
+  const headers = sigv4({ method, url, region, service: 's3', body, accessKeyId: c.accessKeyId!, secretAccessKey: c.secretAccessKey! });
+  const r = await fetchRetry(url, { method, headers, body: body || undefined });
+  return { status: r.status, text: await r.text() };
+}
+
+/**
+ * Creates the Terraform state bucket like the pipeline does: in `region`, versioning on, all public
+ * access blocked. Throws with S3's answer if it can't.
+ */
+export async function createStateBucket(c: AwsCredentials, bucket: string, region: string): Promise<void> {
+  const config = region === 'us-east-1' ? ''
+    : `<CreateBucketConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><LocationConstraint>${region}</LocationConstraint></CreateBucketConfiguration>`;
+  const made = await s3(c, 'PUT', region, bucket, config);
+  if (made.status !== 200 && !/BucketAlreadyOwnedByYou/.test(made.text)) {
+    throw new Error(`Could not create S3 bucket "${bucket}" in ${region}: ${made.status} ${made.text.slice(0, 300)}`);
+  }
+  const ver = await s3(c, 'PUT', region, `${bucket}?versioning=`,
+    '<VersioningConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Status>Enabled</Status></VersioningConfiguration>');
+  if (ver.status !== 200) console.warn(`  Could not turn on versioning for "${bucket}" (${ver.status}) - the pipeline tries again.`);
+  const block = await s3(c, 'PUT', region, `${bucket}?publicAccessBlock=`,
+    '<PublicAccessBlockConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><BlockPublicAcls>true</BlockPublicAcls>' +
+      '<IgnorePublicAcls>true</IgnorePublicAcls><BlockPublicPolicy>true</BlockPublicPolicy><RestrictPublicBuckets>true</RestrictPublicBuckets></PublicAccessBlockConfiguration>');
+  if (block.status !== 200) console.warn(`  Could not block public access for "${bucket}" (${block.status}) - the pipeline tries again.`);
+}
+
+/** DynamoDB lock table the pipeline uses (Terraform state locking). */
+export const LOCK_TABLE = 'crack-detection-tflock';
+
+async function dynamo(c: AwsCredentials, region: string, action: string, payload: object) {
+  const url = `https://dynamodb.${region}.amazonaws.com/`;
+  const body = JSON.stringify(payload);
+  const headers = sigv4({
+    method: 'POST', url, region, service: 'dynamodb', body, accessKeyId: c.accessKeyId!, secretAccessKey: c.secretAccessKey!,
+    headers: { 'content-type': 'application/x-amz-json-1.0', 'x-amz-target': `DynamoDB_20120810.${action}` },
+  });
+  const r = await fetchRetry(url, { method: 'POST', headers, body });
+  return { status: r.status, json: (await r.json().catch(() => ({}))) as { Table?: { TableStatus?: string }; __type?: string; message?: string } };
+}
+
+/** Creates the lock table in `region` if missing and waits until it is ACTIVE. Returns 'exists' or 'created'. */
+export async function ensureLockTable(c: AwsCredentials, region: string): Promise<'exists' | 'created'> {
+  const d = await dynamo(c, region, 'DescribeTable', { TableName: LOCK_TABLE });
+  if (d.status === 200) return 'exists';
+  if (!/ResourceNotFoundException/.test(d.json.__type ?? '')) {
+    throw new Error(`Could not read DynamoDB table "${LOCK_TABLE}" in ${region}: ${d.status} ${d.json.__type ?? ''} ${d.json.message ?? ''}`);
+  }
+  const made = await dynamo(c, region, 'CreateTable', {
+    TableName: LOCK_TABLE,
+    AttributeDefinitions: [{ AttributeName: 'LockID', AttributeType: 'S' }],
+    KeySchema: [{ AttributeName: 'LockID', KeyType: 'HASH' }],
+    BillingMode: 'PAY_PER_REQUEST',
+  });
+  if (made.status !== 200 && !/ResourceInUseException/.test(made.json.__type ?? '')) {
+    throw new Error(`Could not create DynamoDB table "${LOCK_TABLE}" in ${region}: ${made.status} ${made.json.__type ?? ''} ${made.json.message ?? ''}`);
+  }
+  for (let i = 0; i < 30; i++) {
+    const s = await dynamo(c, region, 'DescribeTable', { TableName: LOCK_TABLE });
+    if (s.json.Table?.TableStatus === 'ACTIVE') return 'created';
+    await new Promise((r) => setTimeout(r, 5_000));
+  }
+  throw new Error(`DynamoDB table "${LOCK_TABLE}" in ${region} did not become ACTIVE in time.`);
 }
 
 /** Default state bucket: crack-detection-tfstate-<account id> (as in aws-iam-user/bootstrap-aws.sh). */

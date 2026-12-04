@@ -2,8 +2,8 @@ import { test, expect, type Browser } from '@playwright/test';
 import fs from 'node:fs';
 import { awsCfg } from '../lib/config';
 import {
-  AwsConsole, BUCKET_RE, bucketStatus, callerIdentity, defaultStateBucket, expectValidCredentials,
-  loadCredentials, policiesOf, saveCredentials, type AwsCredentials,
+  AwsConsole, BUCKET_RE, LOCK_TABLE, bucketRegion, bucketStatus, callerIdentity, createStateBucket, defaultStateBucket,
+  ensureLockTable, expectValidCredentials, loadCredentials, policiesOf, saveCredentials, type AwsCredentials,
 } from '../lib/aws';
 import { AWS_AUTH_FILE } from '../lib/paths';
 
@@ -12,8 +12,8 @@ import { AWS_AUTH_FILE } from '../lib/paths';
  * aws-iam-user/ done in the AWS Console:
  *   1. IAM user "crack-detection-eks-deployer" with PowerUserAccess + IAMFullAccess, and an access key
  *      -> aws_access_key_id, aws_secret_access_key
- *   2. Terraform state bucket name that is yours or still free -> aws_state_bucket
- *      (the pipeline creates the bucket and the lock table itself if missing)
+ *   2. Terraform state: S3 bucket (versioned, private) + DynamoDB lock table, created if missing
+ *      -> aws_state_bucket
  *
  * The saved key (output/aws-credentials.json, gitignored) is reused while AWS accepts it, and every
  * result is checked with the AWS APIs, so nothing is created twice. The console is opened only when
@@ -112,7 +112,8 @@ test(`1. IAM user "${awsCfg.userName}" + PowerUserAccess + IAMFullAccess + acces
   });
 });
 
-test('2. Terraform state bucket name is yours or still free', async () => {
+test(`2. Terraform state bucket + lock table "${LOCK_TABLE}" (created if missing)`, async () => {
+  test.setTimeout(10 * 60_000);
   const creds = loadCredentials();
   const who = await callerIdentity(creds);
   expect(who, `the access key in ${awsCfg.credentialsFile} works`).toBeTruthy();
@@ -120,7 +121,21 @@ test('2. Terraform state bucket name is yours or still free', async () => {
   expect(bucket, 'AWS_STATE_BUCKET').toMatch(BUCKET_RE);
   const status = await bucketStatus(creds, bucket);
   expect(status, `S3 bucket "${bucket}" belongs to another AWS account - set AWS_STATE_BUCKET to another name`).not.toBe('taken');
-  console.log(status === 'ours' ? `State bucket "${bucket}" exists - the pipeline uses it.` : `State bucket "${bucket}" is free - the pipeline creates it.`);
+  if (status === 'ours') {
+    console.log(`State bucket "${bucket}" exists - reusing it.`);
+  } else {
+    await test.step(`Create S3 bucket "${bucket}" in ${awsCfg.region}`, async () => {
+      await createStateBucket(creds, bucket, awsCfg.region);
+      await expect.poll(() => bucketStatus(creds, bucket), { timeout: 60_000, intervals: [3_000] }).toBe('ours');
+      console.log(`Created state bucket "${bucket}" in ${awsCfg.region} (versioning on, public access blocked).`);
+    });
+  }
+  // The lock table lives in the bucket's region (that's where the pipeline looks for it).
+  const lockRegion = (await bucketRegion(creds, bucket)) || awsCfg.region;
+  await test.step(`DynamoDB lock table "${LOCK_TABLE}" in ${lockRegion}`, async () => {
+    const r = await ensureLockTable(creds, lockRegion);
+    console.log(r === 'exists' ? `Lock table "${LOCK_TABLE}" exists - reusing it.` : `Created lock table "${LOCK_TABLE}" in ${lockRegion}.`);
+  });
   const saved = { ...creds, accountId: who!.accountId, region: awsCfg.region, stateBucket: bucket };
   saveCredentials(saved);
   expectValidCredentials(saved);

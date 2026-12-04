@@ -411,7 +411,7 @@ kubectl get nodes
 | --- | --- | --- |
 | 1 | `az-credentials.spec.ts` › 1 | **Service principal + secret** (`azure_client_id`, `azure_client_secret`): the saved secret is reused if Azure still accepts it. Otherwise, in **Microsoft Entra ID → App registrations**, it reuses the app `AZ_SP_NAME` (or registers it once), reads the **Application (client) ID**, and adds a **New client secret** in **Certificates & secrets**. |
 | 2 | `az-credentials.spec.ts` › 2 | **Roles:** checks the role assignments with the Azure API. A missing role is assigned with the Azure API **as you**, using your Portal sign-in (the same call as **Add role assignment → Review + assign**). Same roles as `azure-service-principal/main.tf`: **Contributor** and **User Access Administrator** at subscription scope. |
-| 3 | `az-credentials.spec.ts` › 3 | Checks that the subscription is enabled and that the Terraform state storage account name is yours or still free. |
+| 3 | `az-credentials.spec.ts` › 3 | Checks that the subscription is enabled, then **creates the Terraform state backend if missing**, as the service principal: resource group `AZ_STATE_RESOURCE_GROUP` → storage account `AZ_STORAGE_ACCOUNT` → container `tfstate`. Existing ones are reused. Retries for a few minutes while a just-assigned role is still being applied. |
 | 4 | `az-cluster-pipeline.spec.ts` | Opens **Deploy Kubernetes Cluster**, pre-fills `provider = azure`, subscription, tenant, client ID and secret, storage account and location, then **waits for you** to click **Run workflow**. The resource group is left empty, so the pipeline uses `<cluster>-rg`. Follows the run, then prints the `az aks` connect command. |
 
 The credentials are saved in `output/azure-credentials.json`. The Portal opens only when something has to be created, and only then are you asked to sign in.
@@ -432,7 +432,7 @@ kubectl get nodes
 | # | Test | What happens |
 | --- | --- | --- |
 | 1 | `aws-credentials.spec.ts` › 1 | **IAM user + access key** (`aws_access_key_id`, `aws_secret_access_key`): the saved key is reused if AWS still accepts it and the user still has both policies (checked with the AWS API). Otherwise, in **IAM → Users**, it reuses `crack-detection-eks-deployer` (or creates it once with **PowerUserAccess** + **IAMFullAccess**), adds a missing policy, and creates an access key (**Command Line Interface (CLI)**), reading the secret after clicking **Show**. |
-| 2 | `aws-credentials.spec.ts` › 2 | **State bucket** (`aws_state_bucket`): `crack-detection-tfstate-<account id>` unless `AWS_STATE_BUCKET` is set. Checks it's yours or still free; the pipeline creates the bucket and the lock table if missing. |
+| 2 | `aws-credentials.spec.ts` › 2 | **State bucket** (`aws_state_bucket`): `crack-detection-tfstate-<account id>` unless `AWS_STATE_BUCKET` is set. **Creates the bucket if missing** (versioning on, public access blocked) and the DynamoDB lock table `crack-detection-tflock` in the bucket's region. Existing ones are reused; a name owned by another account stops the run. |
 | 3 | `aws-cluster-pipeline.spec.ts` | Opens **Deploy Kubernetes Cluster**, pre-fills `provider = aws`, the cluster name, access key, region and bucket, then **waits for you** to click **Run workflow**. Follows the run, then prints the `aws eks` connect command. |
 
 The credentials are saved in `output/aws-credentials.json`. The console opens only when something has to be created, and only then are you asked to sign in (root user, or an IAM user that can manage IAM).
@@ -524,7 +524,8 @@ The command switches (`CLUSTER`, `CLUSTER_ACTION`, `FULL_FLOW`, `DO…`/`AZ…`/
 | `AZ_CLUSTER_NAME` | `crack-detection-cluster` | AKS cluster name |
 | `AZ_LOCATION` | `eastus` | Azure region |
 | `AZ_RESOURCE_GROUP` | empty = `<AZ_CLUSTER_NAME>-rg` | Resource group for the AKS cluster |
-| `AZ_STORAGE_ACCOUNT` | `cracktf` + 12 characters of the subscription ID | Terraform state storage account |
+| `AZ_STORAGE_ACCOUNT` | `cracktf` + 12 characters of the subscription ID | Terraform state storage account (created by `azure:credentials` if missing) |
+| `AZ_STATE_RESOURCE_GROUP` | `crack-detection-tfstate-rg` | Resource group for that storage account (only used when it's created) |
 | `AZ_NEW_SECRET` | `false` | Always create a new client secret |
 | `AZ_MANUAL_WAIT_MIN` | `10` | How long to wait if the Portal needs a hand |
 

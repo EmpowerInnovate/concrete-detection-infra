@@ -6,7 +6,7 @@ import { expectValidCredentials, loadCredentials } from '../lib/aws';
 /**
  * Actions -> "Deploy Kubernetes Cluster" -> Run workflow with provider = aws and the deployer access key
  * from aws-credentials.spec.ts. Then follows the run until the EKS cluster is created (or destroyed with
- * CLUSTER_ACTION=destroy). The pipeline creates the state bucket and lock table itself if missing.
+ * CLUSTER_ACTION=destroy). The state bucket and lock table come from aws:credentials.
  *
  * By default (GITHUB_FORM=manual) the form is pre-filled and the test WAITS for you to check it and
  * click "Run workflow"; GITHUB_FORM=auto submits it. Runs only with AWS_CLUSTER=1 (npm run aws:*).

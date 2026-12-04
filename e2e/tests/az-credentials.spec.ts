@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import fs from 'node:fs';
 import { azCfg } from '../lib/config';
 import {
-  AzurePortal, ROLES, armToken, assignRole, defaultStorageAccount, expectValidCredentials, loadCredentials,
+  AzurePortal, ROLES, armToken, assignRole, defaultStorageAccount, ensureStateBackend, expectValidCredentials, loadCredentials,
   rolesOf, saveCredentials, storageAccountStatus, subscriptionState, tenantOfSubscription,
   type AzureCredentials, type RoleName,
 } from '../lib/azure';
@@ -12,8 +12,8 @@ import { AZ_AUTH_FILE } from '../lib/paths';
  * Azure credentials for the "Deploy Kubernetes Cluster" pipeline (provider = azure):
  *   1. Service principal (app registration) + client secret  -> azure_client_id, azure_client_secret
  *   2. Contributor + User Access Administrator on the subscription
- *   3. Subscription is Enabled; storage account name for the Terraform state is free or ours
- *      (the pipeline creates the account, its resource group and the tfstate container itself)
+ *   3. Subscription is Enabled; Terraform state backend: resource group + storage account + "tfstate"
+ *      container, created if missing -> azure_storage_account
  *
  * Saved credentials (output/azure-credentials.json, gitignored) are reused while they still work and
  * every result is verified with the Azure APIs, so nothing is created twice. The Portal is opened only
@@ -107,7 +107,8 @@ test('2. Contributor + User Access Administrator on the subscription (missing on
   expect([...have].sort(), 'roles of the service principal on the subscription').toEqual(Object.keys(ROLES).sort());
 });
 
-test('3. subscription is Enabled, storage account name for the Terraform state is ready', async () => {
+test('3. subscription is Enabled, Terraform state storage (created if missing)', async () => {
+  test.setTimeout(15 * 60_000);
   const creds = loadCredentials();
   const t = await armToken(creds);
   expect(t, 'service principal token').toBeTruthy();
@@ -124,13 +125,26 @@ test('3. subscription is Enabled, storage account name for the Terraform state i
   await test.step(`Storage account "${name}" is ours or free`, async () => {
     expect(name, 'storage account names are 3-24 lowercase letters/digits').toMatch(/^[a-z0-9]{3,24}$/);
     const status = await storageAccountStatus(t!.token, creds.subscriptionId!, name);
-    console.log(
-      status === 'ours' ? `Storage account "${name}" exists in this subscription - the pipeline reuses it.`
-        : status === 'free' ? `Storage account name "${name}" is free - the pipeline creates it (with its resource group and tfstate container).`
-          : '',
-    );
     expect(status, `Storage account name "${name}" is taken by someone else. Set another one in AZ_STORAGE_ACCOUNT.`).not.toBe('taken');
   });
-  saveCredentials({ ...creds, storageAccount: name });
+
+  let group = '';
+  await test.step(`State backend: resource group, storage account "${name}", container "tfstate"`, async () => {
+    // A role assigned a moment ago can take a few minutes to apply - retry while Azure says "not authorized".
+    for (let i = 1; ; i++) {
+      try {
+        const r = await ensureStateBackend(t!.token, creds.subscriptionId!, name, azCfg.stateResourceGroup, azCfg.location);
+        group = r.group;
+        console.log(r.created.length ? `Created ${r.created.join(', ')} (in ${group}).` : `Storage account "${name}" (${group}) and its "tfstate" container exist - reusing them.`);
+        return;
+      } catch (e) {
+        const msg = (e as Error).message;
+        if (i >= 10 || !/AuthorizationFailed|LinkedAuthorizationFailed|403/.test(msg)) throw e;
+        console.log(`  Not authorized yet (the role is still being applied) - retrying in 30 s (${i}/9).`);
+        await new Promise((r) => setTimeout(r, 30_000));
+      }
+    }
+  });
+  saveCredentials({ ...creds, storageAccount: name, stateResourceGroup: group });
   expectValidCredentials(loadCredentials());
 });
