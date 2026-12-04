@@ -20,11 +20,13 @@
     "azure:credentials": "AZ_ONLY=1 AZ=1 playwright test --project=az-portal",
     "azure:cluster": "AZ_ONLY=1 AZ_CLUSTER=1 playwright test --project=az-cluster",
     "azure:cluster:destroy": "AZ_ONLY=1 AZ_CLUSTER=1 CLUSTER_ACTION=destroy playwright test --project=az-cluster",
+    "azure:credentials:destroy": "AZ_ONLY=1 AZ=1 AZ_DESTROY=1 playwright test --project=az-destroy",
     "azure:auth": "AZ_ONLY=1 AZ=1 FORCE_AUTH=1 playwright test --project=setup",
     "aws:all": "AWS_ONLY=1 AWS=1 AWS_CLUSTER=1 AWS_FULL_FLOW=1 playwright test --project=aws-cluster",
     "aws:credentials": "AWS_ONLY=1 AWS=1 playwright test --project=aws-console",
     "aws:cluster": "AWS_ONLY=1 AWS_CLUSTER=1 playwright test --project=aws-cluster",
     "aws:cluster:destroy": "AWS_ONLY=1 AWS_CLUSTER=1 CLUSTER_ACTION=destroy playwright test --project=aws-cluster",
+    "aws:credentials:destroy": "AWS_ONLY=1 AWS=1 AWS_DESTROY=1 playwright test --project=aws-destroy",
     "aws:auth": "AWS_ONLY=1 AWS=1 FORCE_AUTH=1 playwright test --project=setup",
     "report": "playwright show-report",
     "typecheck": "tsc --noEmit"

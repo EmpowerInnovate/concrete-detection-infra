@@ -1,41 +1,30 @@
-import { test, expect, type Browser } from '@playwright/test';
-import fs from 'node:fs';
+import { test, expect } from '@playwright/test';
 import { awsCfg } from '../lib/config';
 import {
-  AwsConsole, BUCKET_RE, LOCK_TABLE, bucketRegion, bucketStatus, callerIdentity, createStateBucket, defaultStateBucket,
-  ensureLockTable, expectValidCredentials, loadCredentials, policiesOf, saveCredentials, type AwsCredentials,
+  BUCKET_RE, LOCK_TABLE, bucketRegion, bucketStatus, callerIdentity, createStateBucket, defaultStateBucket,
+  deployerScript, ensureLockTable, withCloudShell, expectValidCredentials, loadCredentials, policiesOf, saveCredentials, type AwsCredentials,
 } from '../lib/aws';
-import { AWS_AUTH_FILE } from '../lib/paths';
 
 /**
- * AWS credentials for the "Deploy Kubernetes Cluster" pipeline (provider = aws), the manual steps of
- * aws-iam-user/ done in the AWS Console:
+ * AWS credentials for the "Deploy Kubernetes Cluster" pipeline (provider = aws), all automatic:
  *   1. IAM user "crack-detection-eks-deployer" with PowerUserAccess + IAMFullAccess, and an access key
  *      -> aws_access_key_id, aws_secret_access_key
  *   2. Terraform state: S3 bucket (versioned, private) + DynamoDB lock table, created if missing
  *      -> aws_state_bucket
  *
- * The saved key (output/aws-credentials.json, gitignored) is reused while AWS accepts it, and every
- * result is checked with the AWS APIs, so nothing is created twice. The console is opened only when
- * something is missing (you sign in by hand when asked). AWS_NEW_KEY=true makes a new access key.
+ * Step 1 runs a short script in AWS CloudShell, i.e. as you (your signed-in console session), so there
+ * is nothing to click; you are asked only to sign in if the session has expired. The saved key
+ * (output/aws-credentials.json, gitignored) is reused while AWS accepts it; otherwise the user's old
+ * keys are deleted and a new one is made. AWS_NEW_KEY=true always makes a new key.
  */
 
 test.skip(!awsCfg.needed, 'AWS credentials run only with the npm run aws:* commands (AWS=1)');
 test.describe.configure({ mode: 'serial' });
 
-async function withConsole<T>(browser: Browser, fn: (aws: AwsConsole) => Promise<T>): Promise<T> {
-  const context = await browser.newContext({ storageState: fs.existsSync(AWS_AUTH_FILE) ? AWS_AUTH_FILE : undefined });
-  try {
-    return await fn(new AwsConsole(await context.newPage()));
-  } finally {
-    await context.close().catch((e) => console.warn(`(ignored) closing the console window: ${e.message.split('\n')[0]}`));
-  }
-}
-
 const missingOf = (have: Set<string> | undefined) => awsCfg.policies.filter((p) => !have?.has(p));
 
 test(`1. IAM user "${awsCfg.userName}" + PowerUserAccess + IAMFullAccess + access key (reused if it still works)`, async ({ browser }) => {
-  test.setTimeout(awsCfg.manualWaitMs * 4 + 20 * 60_000);
+  test.setTimeout(20 * 60_000);
   const user = awsCfg.userName;
   let creds: AwsCredentials = loadCredentials();
   const sameUser = creds.userName === user;
@@ -47,59 +36,22 @@ test(`1. IAM user "${awsCfg.userName}" + PowerUserAccess + IAMFullAccess + acces
     return;
   }
   console.log(
-    who ? `The saved key works, but "${user}" is missing ${missingOf(await policiesOf(creds)).join(' + ')}.`
+    who ? `The saved key works, but "${user}" is missing ${missingOf(await policiesOf(creds)).join(' + ')} - adding them.`
       : sameUser && creds.accessKeyId ? 'The saved access key no longer works - creating a new one.' : 'No saved access key - creating one.',
   );
 
-  await withConsole(browser, async (aws) => {
-    await test.step(`IAM user "${user}" (created only if missing)`, async () => {
-      if (await aws.userExists(user)) {
-        console.log(`IAM user "${user}" already exists - reusing it (not created again).`);
-      } else {
-        console.log(`IAM user "${user}" not found - creating it with ${awsCfg.policies.join(' + ')}.`);
-        await aws.createUser(user, awsCfg.policies);
-        await aws.waitFor(
-          // Checked in a background tab: the tab you work in is never reloaded.
-          async () => ((await aws.userExistsInBackground(user)) ? true : undefined),
-          [
-            `ACTION NEEDED: create the IAM user "${user}" in the AWS Console`,
-            `IAM -> Users -> Create user: name "${user}" (no console access) -> Next -> Attach policies directly:`,
-            `  ${awsCfg.policies.join(', ')} -> Next -> Create user.`,
-          ],
-          5_000,
-        );
-      }
-    });
-
-    await test.step(`Policies: ${awsCfg.policies.join(' + ')}`, async () => {
-      await aws.goto(`#/users/details/${user}?section=permissions`);
-      await aws.page.waitForTimeout(5_000);
-      const missing = missingOf(await aws.listedPolicies(user, awsCfg.policies));
-      if (!missing.length) return console.log(`  "${user}" has ${awsCfg.policies.join(' + ')}.`);
-      console.log(`  Adding ${missing.join(' + ')}.`);
-      await aws.addPolicies(user, missing);
-      await aws.waitFor(
-        async () => {
-          if (!aws.page.url().includes(`/users/details/${user}`)) return undefined;
-          return missingOf(await aws.listedPolicies(user, awsCfg.policies)).length ? undefined : true;
-        },
-        [
-          `ACTION NEEDED: give the IAM user "${user}" the policies ${missing.join(', ')}`,
-          `IAM -> Users -> ${user} -> Permissions -> Add permissions -> Attach policies directly -> ${missing.join(', ')} -> Next -> Add permissions.`,
-          `Stay on the user's page afterwards.`,
-        ],
-      );
-    });
-
-    if (who) return; // the saved key works; only the policies were missing
-
-    await test.step('Security credentials -> Create access key', async () => {
-      const before = await aws.existingKeys(user);
-      const key = await aws.createAccessKey(user, before);
-      creds = { ...creds, userName: user, ...key };
+  await test.step(`AWS CloudShell: user "${user}", policies${who ? '' : ', new access key'}`, async () => {
+    const r = await withCloudShell(browser, (cs) =>
+      cs.run<{ ok: boolean; userCreated?: boolean; deletedKeys?: string[]; accessKeyId?: string; secretAccessKey?: string; accountId?: string }>(
+        deployerScript(user, awsCfg.policies, !who),
+      ));
+    console.log(r.userCreated ? `Created IAM user "${user}" with ${awsCfg.policies.join(' + ')}.` : `IAM user "${user}" exists - reused; policies ${awsCfg.policies.join(' + ')} attached.`);
+    if (r.deletedKeys?.length) console.log(`  Deleted its old access key(s): ${r.deletedKeys.join(', ')}.`);
+    if (r.accessKeyId && r.secretAccessKey) {
+      creds = { ...creds, userName: user, accountId: r.accountId, accessKeyId: r.accessKeyId, secretAccessKey: r.secretAccessKey };
       saveCredentials(creds);
-      console.log(`Saved the new access key ${key.accessKeyId} of "${user}" to ${awsCfg.credentialsFile}`);
-    });
+      console.log(`Saved the new access key ${r.accessKeyId} of "${user}" to ${awsCfg.credentialsFile}`);
+    }
   });
 
   await test.step('The key works and the user has the policies (AWS API)', async () => {

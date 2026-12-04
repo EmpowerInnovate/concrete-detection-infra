@@ -16,7 +16,7 @@ for (const f of ENV_FILES) dotenv.config({ path: f });
 const COMMAND_SWITCHES = [
   'CLUSTER', 'FULL_FLOW', 'CLUSTER_ACTION', 'GCP_SA_DESTROY', 'FORCE_AUTH', 'PROFILE',
   'DO', 'DO_CLUSTER', 'DO_FULL_FLOW', 'DO_ONLY', 'DO_DESTROY', 'AZ', 'AZ_CLUSTER', 'AZ_FULL_FLOW', 'AZ_ONLY',
-  'AWS', 'AWS_CLUSTER', 'AWS_FULL_FLOW', 'AWS_ONLY',
+  'AZ_DESTROY', 'AWS', 'AWS_CLUSTER', 'AWS_FULL_FLOW', 'AWS_ONLY', 'AWS_DESTROY',
 ];
 const parse = (f: string) => (fs.existsSync(f) ? dotenv.parse(fs.readFileSync(f)) : {});
 for (const f of ENV_FILES) {
@@ -141,7 +141,7 @@ export default defineConfig({
       use: { storageState: GITHUB_AUTH_FILE },
     },
     {
-      // Azure: service principal + client secret + roles (reused while they work, else made in the Portal).
+      // Azure: service principal + client secret + roles (reused while they work, else made with the Azure APIs as you).
       name: 'az-portal',
       testMatch: /az-credentials\.spec\.ts/,
       dependencies: ['setup'],
@@ -154,6 +154,13 @@ export default defineConfig({
       },
     },
     {
+      // npm run azure:credentials:destroy: deletes the app registration/service principal and its roles (storage kept).
+      name: 'az-destroy',
+      testMatch: /az-credentials-destroy\.spec\.ts/,
+      dependencies: ['setup'],
+      use: { storageState: fs.existsSync(AZ_AUTH_FILE) ? AZ_AUTH_FILE : undefined, trace: 'off', video: 'off' },
+    },
+    {
       // AKS cluster pipeline (AZ_CLUSTER=1). `npm run azure:all` gets the credentials first;
       // `npm run azure:cluster` reuses the ones already in output/azure-credentials.json.
       name: 'az-cluster',
@@ -162,9 +169,16 @@ export default defineConfig({
       use: { storageState: GITHUB_AUTH_FILE },
     },
     {
-      // AWS: deployer IAM user + its policies + access key (reused while they work, else made in the console).
+      // AWS: deployer IAM user + its policies + access key (reused while they work, else made in CloudShell).
       name: 'aws-console',
       testMatch: /aws-credentials\.spec\.ts/,
+      dependencies: ['setup'],
+      use: { storageState: fs.existsSync(AWS_AUTH_FILE) ? AWS_AUTH_FILE : undefined, trace: 'off', video: 'off' },
+    },
+    {
+      // npm run aws:credentials:destroy: deletes the deployer IAM user and its keys (bucket + lock table kept).
+      name: 'aws-destroy',
+      testMatch: /aws-credentials-destroy\.spec\.ts/,
       dependencies: ['setup'],
       use: { storageState: fs.existsSync(AWS_AUTH_FILE) ? AWS_AUTH_FILE : undefined, trace: 'off', video: 'off' },
     },

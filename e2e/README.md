@@ -199,7 +199,7 @@ Set in `.env.azure`: `AZ_SUBSCRIPTION_ID` (required), `AZ_CLUSTER_NAME`, `AZ_LOC
 npm run azure:all
 
 # ...or in two separate commands
-npm run azure:credentials      # service principal + secret + roles
+npm run azure:credentials      # app + service principal + secret + roles + state storage
 npm run azure:cluster          # cluster pipeline with the saved service principal
 
 # Connect
@@ -208,6 +208,9 @@ kubectl get nodes
 
 # Delete the cluster
 npm run azure:cluster:destroy
+
+# Delete the credentials (app registration, service principal, secret, roles) - the state storage is KEPT
+npm run azure:credentials:destroy
 ```
 
 ### AWS (EKS)
@@ -219,7 +222,7 @@ Set in `.env.aws`: `AWS_CLUSTER_NAME`, `AWS_REGION`, `AWS_IAM_USER` (default `cr
 npm run aws:all
 
 # ...or in two separate commands
-npm run aws:credentials     # IAM user + policies + access key + bucket name
+npm run aws:credentials     # IAM user + policies + access key + state bucket + lock table
 npm run aws:cluster         # cluster pipeline with the saved access key
 
 # Connect
@@ -228,6 +231,9 @@ kubectl get nodes
 
 # Delete the cluster
 npm run aws:cluster:destroy
+
+# Delete the credentials (IAM user + its access keys) - the state bucket and lock table are KEPT
+npm run aws:credentials:destroy
 ```
 
 ### Useful extras
@@ -305,9 +311,10 @@ Run them from the `e2e/` folder.
 | Command | What it does | Starts a pipeline? |
 | --- | --- | --- |
 | `npm run azure:all` | **Full Azure flow:** app registration + client secret → Contributor + User Access Administrator → **Deploy Kubernetes Cluster** (`provider = azure`, `action = apply`) → follows the run | yes |
-| `npm run azure:credentials` | Only the Portal part: app registration, secret and roles, reused if they still work | no |
+| `npm run azure:credentials` | Only the credentials: app registration, secret, roles and state storage, reused if they still work (Azure APIs as you, nothing to click) | no |
 | `npm run azure:cluster` | Only the pipeline (`apply`), with the saved credentials | yes |
 | `npm run azure:cluster:destroy` | Only the pipeline with `action = destroy`, which **deletes the AKS cluster** | yes |
+| `npm run azure:credentials:destroy` | **Deletes the app registration + service principal** (and its secrets) and its role assignments. Keeps the state storage. Refuses while an AKS cluster exists | no |
 | `npm run azure:auth` | Sign in to the Azure Portal again | no |
 
 ### AWS (EKS)
@@ -315,9 +322,10 @@ Run them from the `e2e/` folder.
 | Command | What it does | Starts a pipeline? |
 | --- | --- | --- |
 | `npm run aws:all` | **Full AWS flow:** deployer IAM user + PowerUserAccess + IAMFullAccess → access key → state bucket name → **Deploy Kubernetes Cluster** (`provider = aws`, `action = apply`) → follows the run | yes |
-| `npm run aws:credentials` | Only the console part: IAM user, policies, access key and bucket name, reused if they still work | no |
+| `npm run aws:credentials` | Only the credentials: IAM user, policies, access key, state bucket and lock table, reused if they still work (AWS CloudShell as you, nothing to click) | no |
 | `npm run aws:cluster` | Only the pipeline (`apply`), with the saved access key | yes |
 | `npm run aws:cluster:destroy` | Only the pipeline with `action = destroy`, which **deletes the EKS cluster** | yes |
+| `npm run aws:credentials:destroy` | **Deletes the IAM user** with its access keys and policy attachments. Keeps the state bucket and lock table. Refuses while an EKS cluster exists in `AWS_REGION` | no |
 | `npm run aws:auth` | Sign in to the AWS Console again | no |
 
 ### Tools
@@ -409,14 +417,16 @@ kubectl get nodes
 
 | # | Test | What happens |
 | --- | --- | --- |
-| 1 | `az-credentials.spec.ts` › 1 | **Service principal + secret** (`azure_client_id`, `azure_client_secret`): the saved secret is reused if Azure still accepts it. Otherwise, in **Microsoft Entra ID → App registrations**, it reuses the app `AZ_SP_NAME` (or registers it once), reads the **Application (client) ID**, and adds a **New client secret** in **Certificates & secrets**. |
+| 1 | `az-credentials.spec.ts` › 1 | **App + service principal + secret** (`azure_client_id`, `azure_client_secret`): the saved secret is reused if Azure still accepts it. Otherwise, with **Microsoft Graph as you** (your Portal sign-in), it reuses the app `AZ_SP_NAME` or registers it with its service principal, adds a new client secret and removes the older secrets these tests made. |
 | 2 | `az-credentials.spec.ts` › 2 | **Roles:** checks the role assignments with the Azure API. A missing role is assigned with the Azure API **as you**, using your Portal sign-in (the same call as **Add role assignment → Review + assign**). Same roles as `azure-service-principal/main.tf`: **Contributor** and **User Access Administrator** at subscription scope. |
 | 3 | `az-credentials.spec.ts` › 3 | Checks that the subscription is enabled, then **creates the Terraform state backend if missing**, as the service principal: resource group `AZ_STATE_RESOURCE_GROUP` → storage account `AZ_STORAGE_ACCOUNT` → container `tfstate`. Existing ones are reused. Retries for a few minutes while a just-assigned role is still being applied. |
 | 4 | `az-cluster-pipeline.spec.ts` | Opens **Deploy Kubernetes Cluster**, pre-fills `provider = azure`, subscription, tenant, client ID and secret, storage account and location, then **waits for you** to click **Run workflow**. The resource group is left empty, so the pipeline uses `<cluster>-rg`. Follows the run, then prints the `az aks` connect command. |
 
-The credentials are saved in `output/azure-credentials.json`. The Portal opens only when something has to be created, and only then are you asked to sign in.
+The credentials are saved in `output/azure-credentials.json`. The Portal opens only to borrow your signed-in session; **nothing is clicked** - the app, secret and roles are made with the Azure APIs as you. The only manual step is signing in, and only when your saved session has expired.
 
-**You need** permission to register apps in Entra ID and to assign roles on the subscription (**Owner** or **User Access Administrator**). If the Portal looks different, the terminal says **ACTION NEEDED** with exactly what to click; do that step by hand and the test continues by itself (it reads the client ID and secret from the page, and checks the roles with the API).
+**You need** permission to register apps in Entra ID and to assign roles on the subscription (**Owner** or **User Access Administrator**). If something is refused, the run stops with Azure's reason.
+
+**`npm run azure:credentials:destroy`** removes the service principal's role assignments and deletes the app registration (its service principal and secrets go with it). The resource group, storage account and `tfstate` container are **kept**, so the next `azure:credentials` / `azure:all` makes a new app + secret, gives it the roles and uses the same state. It refuses while an AKS cluster still exists (`FORCE_CREDENTIALS_DESTROY=true` to skip that check).
 
 **Connect** after `azure:all`:
 
@@ -431,13 +441,13 @@ kubectl get nodes
 
 | # | Test | What happens |
 | --- | --- | --- |
-| 1 | `aws-credentials.spec.ts` › 1 | **IAM user + access key** (`aws_access_key_id`, `aws_secret_access_key`): the saved key is reused if AWS still accepts it and the user still has both policies (checked with the AWS API). Otherwise, in **IAM → Users**, it reuses `crack-detection-eks-deployer` (or creates it once with **PowerUserAccess** + **IAMFullAccess**), adds a missing policy, and creates an access key (**Command Line Interface (CLI)**), reading the secret after clicking **Show**. |
+| 1 | `aws-credentials.spec.ts` › 1 | **IAM user + access key** (`aws_access_key_id`, `aws_secret_access_key`): the saved key is reused if AWS still accepts it and the user still has both policies (checked with the AWS API). Otherwise it runs a short script in **AWS CloudShell** as you: reuses `crack-detection-eks-deployer` or creates it, attaches **PowerUserAccess** + **IAMFullAccess**, deletes the user's old keys and creates a new one. The result is fetched with CloudShell's **Download file** and removed from CloudShell. |
 | 2 | `aws-credentials.spec.ts` › 2 | **State bucket** (`aws_state_bucket`): `crack-detection-tfstate-<account id>` unless `AWS_STATE_BUCKET` is set. **Creates the bucket if missing** (versioning on, public access blocked) and the DynamoDB lock table `crack-detection-tflock` in the bucket's region. Existing ones are reused; a name owned by another account stops the run. |
 | 3 | `aws-cluster-pipeline.spec.ts` | Opens **Deploy Kubernetes Cluster**, pre-fills `provider = aws`, the cluster name, access key, region and bucket, then **waits for you** to click **Run workflow**. Follows the run, then prints the `aws eks` connect command. |
 
-The credentials are saved in `output/aws-credentials.json`. The console opens only when something has to be created, and only then are you asked to sign in (root user, or an IAM user that can manage IAM).
+The credentials are saved in `output/aws-credentials.json`. **Nothing is clicked**: CloudShell runs the script with your console sign-in. The only manual step is signing in (root user, or an IAM user that can manage IAM), and only when your saved session has expired. If AWS refuses something, the run stops with AWS's reason (and a screenshot in `output/`).
 
-If the console looks different, the terminal says **ACTION NEEDED** with exactly what to click; do that step by hand and the test continues by itself (it reads the new key from the page, or from the **Download .csv file** download). A user can have at most **2 access keys**: if it already has 2, delete an old one when asked.
+**`npm run aws:credentials:destroy`** deletes the IAM user with its access keys and policy attachments (also in CloudShell). The S3 state bucket and the lock table are **kept**, so the next `aws:credentials` / `aws:all` makes the user and a new key again and uses the same state. It refuses while an EKS cluster still exists in `AWS_REGION` (`FORCE_CREDENTIALS_DESTROY=true` to skip that check).
 
 **Connect** after `aws:all`:
 

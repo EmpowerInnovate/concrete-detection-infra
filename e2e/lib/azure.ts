@@ -1,9 +1,9 @@
-import { expect, type Frame, type Locator, type Page, type Request } from '@playwright/test';
+import { expect, type Page, type Request } from '@playwright/test';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { azCfg } from './config';
-import { announce, waitForAzureSignIn } from './signin';
+import { waitForAzureSignIn } from './signin';
 
 // ---------------------------------------------------------------- saved credentials
 
@@ -245,12 +245,130 @@ export async function ensureStateBackend(
   return { group: rg, created };
 }
 
+// ---------------------------------------------------------------- Microsoft Graph (as you, the Portal user)
+
+const GRAPH = 'https://graph.microsoft.com/v1.0';
+
+async function graph<T>(token: string, urlPath: string, init: RequestInit = {}): Promise<{ status: number; body: T }> {
+  const r = await fetchRetry(`${GRAPH}${urlPath}`, {
+    ...init,
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json', ...(init.headers ?? {}) },
+  });
+  const text = await r.text();
+  return { status: r.status, body: (text ? JSON.parse(text) : {}) as T };
+}
+
+const graphError = (r: { status: number; body: unknown }) => {
+  const e = (r.body as { error?: { code?: string; message?: string } }).error;
+  return `${r.status} ${e?.code ?? ''}: ${e?.message ?? ''}`.trim();
+};
+
+type GraphApp = { id: string; appId: string; displayName: string; passwordCredentials?: { keyId: string; displayName?: string }[] };
+
+/** The app registration called `name`, or undefined. Throws if Graph refuses to answer. */
+export async function findApp(token: string, name: string): Promise<GraphApp | undefined> {
+  const r = await graph<{ value?: GraphApp[] }>(token, `/applications?$filter=${encodeURIComponent(`displayName eq '${name.replace(/'/g, "''")}'`)}`);
+  if (r.status !== 200) throw new Error(`Could not list app registrations: ${graphError(r)}`);
+  return r.body.value?.[0];
+}
+
+/**
+ * App registration + its service principal, created if missing (single tenant). Returns the app and
+ * the service principal's object ID (what role assignments point to).
+ */
+export async function ensureApp(token: string, name: string): Promise<{ app: GraphApp; spId: string; created: boolean }> {
+  let app = await findApp(token, name);
+  let created = false;
+  if (!app) {
+    const r = await graph<GraphApp>(token, '/applications', {
+      method: 'POST', body: JSON.stringify({ displayName: name, signInAudience: 'AzureADMyOrg' }),
+    });
+    if (r.status !== 201) throw new Error(`Could not register the app "${name}": ${graphError(r)}`);
+    app = r.body;
+    created = true;
+  }
+  const filter = encodeURIComponent(`appId eq '${app.appId}'`);
+  let spId = '';
+  // A new app can take a few seconds before its service principal can be created.
+  for (let i = 0; !spId && i < 12; i++) {
+    const sp = await graph<{ value?: { id: string }[] }>(token, `/servicePrincipals?$filter=${filter}`);
+    spId = sp.body.value?.[0]?.id ?? '';
+    if (spId) break;
+    const made = await graph<{ id: string }>(token, '/servicePrincipals', { method: 'POST', body: JSON.stringify({ appId: app.appId }) });
+    if (made.status === 201) spId = made.body.id;
+    else await new Promise((r) => setTimeout(r, 5_000));
+  }
+  if (!spId) throw new Error(`Could not create the service principal of "${name}".`);
+  return { app, spId, created };
+}
+
+/** Object ID of the app's service principal, or undefined. */
+export async function servicePrincipalId(token: string, appId: string): Promise<string | undefined> {
+  const r = await graph<{ value?: { id: string }[] }>(token, `/servicePrincipals?$filter=${encodeURIComponent(`appId eq '${appId}'`)}`);
+  return r.body.value?.[0]?.id;
+}
+
+/** Description of every client secret these tests make; older ones with this prefix are removed. */
+export const SECRET_PREFIX = 'crack-detection-e2e';
+
+/**
+ * New client secret (valid `days`), then removes the older secrets these tests made (same prefix),
+ * so only the new one is left. Returns the secret value (Graph returns it once).
+ */
+export async function newClientSecret(token: string, app: GraphApp, days: number): Promise<string> {
+  const end = new Date(Date.now() + days * 86_400_000).toISOString();
+  const r = await graph<{ secretText?: string; keyId?: string }>(token, `/applications/${app.id}/addPassword`, {
+    method: 'POST',
+    body: JSON.stringify({ passwordCredential: { displayName: `${SECRET_PREFIX}-${new Date().toISOString().slice(0, 10)}`, endDateTime: end } }),
+  });
+  if (r.status !== 200 || !r.body.secretText) throw new Error(`Could not create a client secret for "${app.displayName}": ${graphError(r)}`);
+  const current = await graph<GraphApp>(token, `/applications/${app.id}?$select=passwordCredentials`);
+  for (const old of current.body.passwordCredentials ?? []) {
+    if (old.keyId === r.body.keyId || !old.displayName?.startsWith(SECRET_PREFIX)) continue;
+    const del = await graph(token, `/applications/${app.id}/removePassword`, { method: 'POST', body: JSON.stringify({ keyId: old.keyId }) });
+    if (del.status === 204) console.log(`  Removed an older client secret (${old.displayName}).`);
+  }
+  return r.body.secretText;
+}
+
+/** Deletes the app registration (and with it its service principal), then purges it from "Deleted applications". */
+export async function deleteApp(token: string, app: GraphApp): Promise<void> {
+  const r = await graph(token, `/applications/${app.id}`, { method: 'DELETE' });
+  if (r.status !== 204 && r.status !== 404) throw new Error(`Could not delete the app "${app.displayName}": ${graphError(r)}`);
+  // Best effort: otherwise it sits in the recycle bin for 30 days (harmless; the next run makes a new one).
+  await graph(token, `/directory/deletedItems/${app.id}`, { method: 'DELETE' }).catch(() => undefined);
+}
+
+/** Removes every role assignment of `principalId` on the subscription (as you). Returns how many. */
+export async function removeRoleAssignments(userToken: string, subscriptionId: string, principalId: string): Promise<number> {
+  const r = await arm<{ value?: { id: string; properties: { scope: string } }[] }>(
+    userToken,
+    `/subscriptions/${subscriptionId}/providers/Microsoft.Authorization/roleAssignments` +
+      `?api-version=2022-04-01&$filter=${encodeURIComponent(`principalId eq '${principalId}'`)}`,
+  );
+  if (r.status !== 200) throw new Error(`Could not list the role assignments: ${armError(r)}`);
+  let n = 0;
+  for (const a of r.body.value ?? []) {
+    const del = await arm(userToken, `${a.id}?api-version=2022-04-01`, { method: 'DELETE' });
+    if (del.status === 200 || del.status === 204) n++;
+    else throw new Error(`Could not remove role assignment ${a.id}: ${armError(del)}`);
+  }
+  return n;
+}
+
+/** AKS clusters in the subscription (names), read with any ARM token. */
+export async function aksClusters(token: string, subscriptionId: string): Promise<string[]> {
+  const r = await arm<{ value?: { name: string }[] }>(token, `/subscriptions/${subscriptionId}/providers/Microsoft.ContainerService/managedClusters?api-version=2024-02-01`);
+  return r.status === 200 ? (r.body.value ?? []).map((c) => c.name) : [];
+}
+
 // ---------------------------------------------------------------- Azure Portal
 
 const PORTAL = 'https://portal.azure.com';
 
 /**
- * Page object for the Azure Portal: app registration, client secret, role assignments.
+ * The Azure Portal is opened only to borrow your signed-in session (tokens for Microsoft Graph and
+ * Azure Resource Manager); everything else is done with the APIs, so there is nothing to click.
  *
  * The Portal draws many blades inside iframes and changes them now and then, so every lookup checks
  * all frames, every click is "best effort", and the result is confirmed afterwards (value read from
@@ -272,146 +390,14 @@ export class AzurePortal {
     await this.page.waitForTimeout(5_000);
   }
 
-  private frames(): (Page | Frame)[] {
-    return [this.page, ...this.page.frames().filter((f) => f !== this.page.mainFrame())];
-  }
-
-  /** First visible element in any frame for any of the locator builders. */
-  private async find(builders: ((f: Page | Frame) => Locator)[], timeoutMs = 10_000): Promise<Locator | undefined> {
-    const deadline = Date.now() + timeoutMs;
-    do {
-      for (const f of this.frames()) {
-        for (const build of builders) {
-          const el = build(f).first();
-          if (await el.isVisible().catch(() => false)) return el;
-        }
-      }
-      await this.page.waitForTimeout(500);
-    } while (Date.now() < deadline);
-    return undefined;
-  }
-
-  private async click(builders: ((f: Page | Frame) => Locator)[], timeoutMs = 10_000): Promise<boolean> {
-    const el = await this.find(builders, timeoutMs);
-    if (!el) return false;
-    await el.click().catch(() => {});
-    return true;
-  }
-
-  private async fill(builders: ((f: Page | Frame) => Locator)[], value: string, timeoutMs = 10_000): Promise<boolean> {
-    const el = await this.find(builders, timeoutMs);
-    if (!el) return false;
-    await el.fill(value).catch(() => {});
-    return true;
-  }
-
-  /** Visible text + input values of all frames. */
-  async allText(): Promise<string> {
-    const parts = await Promise.all(
-      this.frames().map((f) =>
-        f.locator('body').evaluate((b) =>
-          `${(b as HTMLElement).innerText}\n${[...b.querySelectorAll('input, textarea')].map((i) => (i as HTMLInputElement).value).join('\n')}`,
-        ).catch(() => ''),
-      ),
-    );
-    return parts.join('\n');
-  }
-
-  /** Poll until `check` returns a value; show `help` after `helpAfterMs`. */
-  async waitFor<T>(check: () => Promise<T | undefined>, help: string[], helpAfterMs = 30_000): Promise<T> {
-    const start = Date.now();
-    let announced = false;
-    while (Date.now() - start < azCfg.manualWaitMs + helpAfterMs) {
-      const v = await check();
-      if (v !== undefined) return v;
-      if (!announced && Date.now() - start > helpAfterMs) {
-        await this.page.bringToFront();
-        announce([...help, `The test continues by itself once it is done. Waiting up to ${Math.round(azCfg.manualWaitMs / 60_000)} minutes...`]);
-        announced = true;
-      }
-      await this.page.waitForTimeout(3_000);
-    }
-    throw new Error(`Timed out waiting in the Azure Portal. ${help.join(' ')}`);
-  }
-
-  // ---------------------------------------------------------------- app registration
-
-  /** Client ID of the app registration `name`: an existing one is reused, a missing one is registered. */
-  async ensureAppRegistration(name: string): Promise<string> {
-    // Look for an existing registration first.
-    await this.goto('#view/Microsoft_AAD_IAM/ActiveDirectoryMenuBlade/~/RegisteredApps');
-    await this.click([(f) => f.getByRole('tab', { name: /all applications/i })], 5_000);
-    await this.fill([(f) => f.getByPlaceholder(/search|start typing/i), (f) => f.getByRole('searchbox')], name, 10_000);
-    await this.page.waitForTimeout(3_000);
-    if (await this.click([(f) => f.getByRole('link', { name, exact: true }), (f) => f.getByText(name, { exact: true })], 8_000)) {
-      console.log(`App registration "${name}" already exists - reusing it (not created again).`);
-    } else {
-      console.log(`App registration "${name}" not found - registering it.`);
-      await this.goto('#view/Microsoft_AAD_RegisteredApps/CreateApplicationBlade/quickStartType~/null/isMSAApp~/false');
-      await this.fill([
-        (f) => f.getByLabel(/^\*?\s*name/i),
-        (f) => f.getByRole('textbox', { name: /display name|^name/i }),
-        (f) => f.locator('input[aria-label*="name" i]'),
-      ], name, 20_000);
-      await this.click([(f) => f.getByRole('button', { name: /^register$/i })], 10_000);
-    }
-
-    // Overview: "Application (client) ID".
-    return this.waitFor(
-      async () => {
-        const text = await this.allText();
-        if (!text.includes(name)) return undefined;
-        return text.match(new RegExp(`Application \\(client\\) ID\\s*:?\\s*(${GUID_RE.source})`, 'i'))?.[1]?.toLowerCase();
-      },
-      [
-        `ACTION NEEDED: open the app registration "${name}" in the Azure Portal`,
-        `Microsoft Entra ID -> App registrations -> "${name}" (or New registration: name "${name}", single tenant -> Register).`,
-        'Stay on its Overview page, where "Application (client) ID" is shown.',
-      ],
-    );
-  }
-
-  // ---------------------------------------------------------------- client secret
-
-  /** Certificates & secrets -> New client secret. Returns the secret value (shown only once). */
-  async createClientSecret(clientId: string, description: string, expiry: string): Promise<string> {
-    await this.goto(`#view/Microsoft_AAD_RegisteredApps/ApplicationMenuBlade/~/Credentials/appId/${clientId}`);
-    const before = new Set((await this.allText()).match(new RegExp(SECRET_RE, 'g')) ?? []);
-    await this.click([(f) => f.getByRole('tab', { name: /client secrets/i })], 5_000);
-    if (await this.click([(f) => f.getByRole('button', { name: /new client secret/i }), (f) => f.getByText(/new client secret/i)], 20_000)) {
-      await this.fill([(f) => f.getByLabel(/description/i), (f) => f.getByRole('textbox', { name: /description/i })], description, 10_000);
-      const expires = await this.find([(f) => f.getByRole('combobox', { name: /expires/i }), (f) => f.getByLabel(/expires/i)], 5_000);
-      const wanted = new RegExp(expiry.replace(/\s+/g, '\\s*'), 'i');
-      if (expires && (await expires.evaluate((e) => e.tagName).catch(() => '')) === 'SELECT') {
-        const labels = await expires.locator('option').allInnerTexts();
-        const label = labels.find((l) => wanted.test(l));
-        if (label) await expires.selectOption({ label }).catch(() => {});
-      } else if (expires) {
-        await expires.click().catch(() => {});
-        await this.click([(f) => f.getByRole('option', { name: wanted })], 5_000);
-      }
-      await this.click([(f) => f.getByRole('button', { name: /^add$/i })], 10_000);
-    }
-    return this.waitFor(
-      async () => ((await this.allText()).match(new RegExp(SECRET_RE, 'g')) ?? []).find((s) => !before.has(s)),
-      [
-        'ACTION NEEDED: create a client secret in the Azure Portal',
-        `App registration -> Certificates & secrets -> Client secrets -> New client secret: "${description}", expires ${expiry} -> Add.`,
-        'Leave the new secret Value visible on the page (it is shown only once).',
-      ],
-    );
-  }
-
-  // ---------------------------------------------------------------- role assignment
-
   /**
-   * The signed-in user's Azure Resource Manager token, taken from the Portal's own calls to
-   * management.azure.com while it opens the subscription. Only kept in memory.
+   * Your (the signed-in Portal user's) token for `host`, taken from the Portal's own calls while it
+   * opens `hashPath`. Only kept in memory. Undefined if the Portal made no such call.
    */
-  async userArmToken(subscriptionId: string, tenantId: string): Promise<string | undefined> {
+  private async userToken(host: string, hashPath: string, tenantId: string): Promise<string | undefined> {
     let token: string | undefined;
     const onRequest = async (req: Request) => {
-      if (token || new URL(req.url()).hostname !== 'management.azure.com') return;
+      if (token || new URL(req.url()).hostname !== host) return;
       const auth = (await req.allHeaders().catch(() => ({}) as Record<string, string>))['authorization'];
       if (!auth?.startsWith('Bearer ')) return;
       try {
@@ -424,45 +410,31 @@ export class AzurePortal {
     const context = this.page.context();
     context.on('request', onRequest);
     try {
-      await this.goto(`#@/resource/subscriptions/${subscriptionId}/users`);
-      for (let i = 0; !token && i < 60; i++) await this.page.waitForTimeout(1_000);
+      await this.goto(hashPath);
+      for (let i = 0; !token && i < 30; i++) await this.page.waitForTimeout(1_000);
     } finally {
       context.off('request', onRequest);
     }
     return token;
   }
 
-  /**
-   * Subscription -> Access control (IAM) -> Add role assignment: `role` for the service principal
-   * `appName`. Best effort; the caller verifies the result with the Azure API.
-   */
-  async tryAssignRole(subscriptionId: string, role: RoleName, appName: string): Promise<void> {
-    await this.goto(`#@/resource/subscriptions/${subscriptionId}/users`);
-    if (!(await this.click([(f) => f.getByRole('menuitem', { name: /^\+?\s*add$/i }), (f) => f.getByRole('button', { name: /^\+?\s*add$/i })], 20_000))) return;
-    if (!(await this.click([(f) => f.getByRole('menuitem', { name: /add role assignment/i }), (f) => f.getByText(/add role assignment/i)], 10_000))) return;
-    // Contributor and User Access Administrator are "Privileged administrator roles".
-    await this.click([(f) => f.getByRole('tab', { name: /privileged administrator roles/i })], 15_000);
-    await this.fill([(f) => f.getByPlaceholder(/search by role name/i), (f) => f.getByRole('searchbox')], role, 10_000);
-    await this.page.waitForTimeout(2_000);
-    if (!(await this.click([(f) => f.getByRole('row', { name: new RegExp(`^\\s*${role}\\b`, 'i') }), (f) => f.getByRole('gridcell', { name: role, exact: true }), (f) => f.getByText(role, { exact: true })], 10_000))) return;
-    await this.click([(f) => f.getByRole('button', { name: /^next$/i })], 5_000);
-    // Members: service principal.
-    await this.click([(f) => f.getByRole('radio', { name: /user, group, or service principal/i })], 5_000);
-    if (!(await this.click([(f) => f.getByRole('link', { name: /select members/i }), (f) => f.getByRole('button', { name: /select members/i })], 10_000))) return;
-    await this.fill([(f) => f.getByRole('textbox', { name: /select/i }), (f) => f.getByPlaceholder(/search by name/i)], appName, 10_000);
-    await this.page.waitForTimeout(3_000);
-    await this.click([(f) => f.getByRole('option', { name: new RegExp(appName, 'i') }), (f) => f.getByRole('listitem').filter({ hasText: appName }), (f) => f.getByText(appName, { exact: true })], 10_000);
-    await this.click([(f) => f.getByRole('button', { name: /^select$/i })], 10_000);
-    if (role === 'User Access Administrator') {
-      // Conditions: allow assigning roles except the privileged administrator ones (what AKS needs).
-      await this.click([(f) => f.getByRole('button', { name: /^next$/i })], 5_000);
-      await this.click([(f) => f.getByRole('radio', { name: /all roles except privileged administrator roles/i })], 10_000);
+  /** Your Azure Resource Manager token (role assignments), from the Portal's calls on the subscription's IAM blade. */
+  async userArmToken(subscriptionId: string, tenantId: string): Promise<string | undefined> {
+    return this.userToken('management.azure.com', `#@/resource/subscriptions/${subscriptionId}/users`, tenantId);
+  }
+
+  /** Your Microsoft Graph token (app registrations), from the Portal's calls on the App registrations blade. */
+  async userGraphToken(tenantId: string): Promise<string | undefined> {
+    // App registrations first; the Entra ID overview and Enterprise applications call Graph too.
+    for (const blade of [
+      '#view/Microsoft_AAD_IAM/ActiveDirectoryMenuBlade/~/RegisteredApps',
+      '#view/Microsoft_AAD_IAM/ActiveDirectoryMenuBlade/~/Overview',
+      '#view/Microsoft_AAD_IAM/StartboardApplicationsMenuBlade/~/AppAppsPreview',
+    ]) {
+      const t = await this.userToken('graph.microsoft.com', blade, tenantId);
+      if (t) return t;
     }
-    // "Review + assign" twice (tab, then confirm).
-    for (let i = 0; i < 3; i++) {
-      if (!(await this.click([(f) => f.getByRole('button', { name: /review \+ assign/i })], 8_000))) break;
-      await this.page.waitForTimeout(3_000);
-    }
+    return undefined;
   }
 }
 
