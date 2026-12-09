@@ -191,6 +191,11 @@ jobs:
   provision-cluster:
     name: Provision Kubernetes Cluster
     runs-on: ubuntu-latest
+    env:
+      # registry.terraform.io sometimes answers slowly ("Client.Timeout exceeded while awaiting headers"
+      # in terraform init): wait longer than the default 10 s and retry it more often.
+      TF_REGISTRY_CLIENT_TIMEOUT: "60"
+      TF_REGISTRY_DISCOVERY_RETRY: "5"
 
     steps:
       - name: Checkout Repository
