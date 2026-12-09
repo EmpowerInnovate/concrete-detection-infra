@@ -340,6 +340,31 @@ jobs:
         with:
           terraform_version: 1.7.0
 
+      # registry.terraform.io sometimes times out or answers 502/503 for a few minutes. tf-init runs
+      # `terraform init` and, only for such registry/network errors, waits and tries again (4 tries,
+      # 30/60/90 s apart). Any other init error fails at once, as before.
+      - name: Install tf-init (terraform init with retries)
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          cat > "$HOME/.local/bin/tf-init" <<'EOS'
+          #!/usr/bin/env bash
+          set -o pipefail
+          log=$(mktemp)
+          for i in 1 2 3 4; do
+            terraform init "$@" 2>&1 | tee "$log"
+            code=$?
+            if [ "$code" -eq 0 ]; then rm -f "$log"; exit 0; fi
+            if [ "$i" -lt 4 ] && grep -Eqi 'registry\.terraform\.io|releases\.hashicorp\.com|Bad Gateway|Service Unavailable|Gateway Time-?out|Client\.Timeout|TLS handshake timeout|connection reset|i/o timeout' "$log"; then
+              echo "::warning::terraform init: the Terraform registry did not answer (try $i of 4) - retrying in $((i * 30)) s..."
+              sleep $((i * 30))
+              continue
+            fi
+            rm -f "$log"; exit "$code"
+          done
+          EOS
+          chmod +x "$HOME/.local/bin/tf-init"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
       # ==== GCP Auth ====
       - name: Decode and authenticate to GCP
         if: ${{ github.event.inputs.provider == 'gcp' }}
@@ -474,7 +499,7 @@ jobs:
           fi
 
           echo "Initializing Terraform GCS backend with bucket=$BUCKET and prefix=gke/$CLUSTER_NAME"
-          terraform init -input=false -backend-config="bucket=$BUCKET" -backend-config="prefix=gke/$CLUSTER_NAME"
+          tf-init -input=false -backend-config="bucket=$BUCKET" -backend-config="prefix=gke/$CLUSTER_NAME"
         working-directory: ${{ steps.setdir.outputs.dir }}
 
       - name: Terraform Init (DigitalOcean)
@@ -542,7 +567,7 @@ jobs:
           echo "Initializing Terraform DO backend with key=DO-cluster/${CLUSTER_NAME}.tfstate"
           for attempt in 1 2 3; do
             echo "Terraform init attempt $attempt of 3..."
-            if terraform init -input=false -reconfigure \
+            if tf-init -input=false -reconfigure \
               -backend-config=backend.hcl \
               -backend-config="access_key=$AWS_ACCESS_KEY_ID" \
               -backend-config="secret_key=$AWS_SECRET_ACCESS_KEY" 2>&1 | tee init.log; [[ ${PIPESTATUS[0]} -eq 0 ]]; then
@@ -632,7 +657,7 @@ jobs:
           echo "  container_name       = $CONTAINER"
           echo "  key                  = aks/${CLUSTER_NAME}.tfstate"
 
-          if terraform init -input=false \
+          if tf-init -input=false \
             -backend-config="resource_group_name=$SA_RG" \
             -backend-config="storage_account_name=$STORAGE_ACCOUNT" \
             -backend-config="container_name=$CONTAINER" \
@@ -692,7 +717,7 @@ jobs:
           echo "  dynamodb_table = $LOCK_TABLE"
           echo "  key            = eks/${CLUSTER_NAME}.tfstate"
 
-          terraform init -input=false \
+          tf-init -input=false \
             -backend-config="bucket=$BUCKET" \
             -backend-config="region=$BUCKET_REGION" \
             -backend-config="dynamodb_table=$LOCK_TABLE" \
