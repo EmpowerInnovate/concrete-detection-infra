@@ -1,10 +1,13 @@
 import path from 'node:path';
-import { OUTPUT_DIR } from './profile';
+import { CLOUD_ENV_FILE, OUTPUT_DIR, PROFILE } from './profile';
 
 function required(name: string): string {
   const value = process.env[name]?.trim();
   if (!value) {
-    throw new Error(`Missing required env var ${name}. Set it in e2e/.env.gcp (copy e2e/.env.gcp.example) - or e2e/.env.`);
+    throw new Error(
+      `${name} is empty for profile "${PROFILE}". Set it in e2e/${path.basename(CLOUD_ENV_FILE)}` +
+        (name === 'GCP_PROJECT_ID' ? ` (this account's GCP project ID - GCP Console -> project picker).` : '.'),
+    );
   }
   return value;
 }
@@ -103,7 +106,10 @@ export const emailOf = (accountId: string) => `${accountId}@${cfg.projectId}.iam
 // ---------------------------------------------------------------- GitHub Actions pipelines
 
 const accountName = process.env.GCP_ACCOUNT_NAME?.trim() || 'empowerinnovate';
-const backendBucket = process.env.GCP_BACKEND_BUCKET?.trim() || 'crack-detection-terraform';
+// Bucket names are global across ALL Google accounts: by default make it unique per project.
+const backendBucket =
+  process.env.GCP_BACKEND_BUCKET?.trim() ||
+  (process.env.GCP_PROJECT_ID?.trim() ? `${process.env.GCP_PROJECT_ID.trim()}-terraform-state` : 'crack-detection-terraform');
 
 export const githubCfg = {
   /** GitHub sign-in is only needed when a pipeline runs. */

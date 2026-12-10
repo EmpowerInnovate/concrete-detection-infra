@@ -3,11 +3,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import dotenv from 'dotenv';
 import { AUTH_FILE, AWS_AUTH_FILE, AZ_AUTH_FILE, DO_AUTH_FILE, GITHUB_AUTH_FILE } from './lib/paths';
-import { CLOUD, CLOUD_ENV_FILE, ENV_FILE, PROFILE } from './lib/profile';
+import { CLOUD, CLOUD_ENV_FILE, ENV_FILE, PROFILE, PROFILE_SOURCE } from './lib/profile';
 
 // Settings: this cloud's file (.env.gcp / .env.do / .env.azure / .env.aws) first, then the shared .env
 // (the first file to set a value wins; a value in front of the command beats both). With
-// PROFILE=<p>: .env.<p>.<cloud> and .env.<p>. An older single .env with every setting still works.
+// The active profile <p> (npm run use <p>, or PROFILE=<p>): .env.<p>.<cloud>, then .env.<p>.
 const ENV_FILES = [CLOUD_ENV_FILE, ENV_FILE].filter((f) => fs.existsSync(f));
 for (const f of ENV_FILES) dotenv.config({ path: f });
 
@@ -28,6 +28,23 @@ for (const f of ENV_FILES) {
     );
   }
 }
+// The shared file (.env.<profile>) is for shared settings only (GitHub, browser, timeouts). An account
+// setting there (a project ID, subscription, bucket...) would be used by that profile whenever its cloud
+// file leaves the line out, which is how one account's values leak into another's runs. So refuse it.
+{
+  const shared = new Set(Object.keys(parse(path.join(__dirname, '.env.example'))));
+  const cloudKeys = new Set(
+    ['gcp', 'do', 'azure', 'aws'].flatMap((c) => Object.keys(parse(path.join(__dirname, `.env.${c}.example`)))).filter((k) => !shared.has(k)),
+  );
+  const leaked = Object.keys(parse(ENV_FILE)).filter((k) => cloudKeys.has(k));
+  if (leaked.length) {
+    throw new Error(
+      `${path.basename(ENV_FILE)} (shared settings) contains cloud/account settings: ${leaked.join(', ')}.\n` +
+        `  These belong only in .env.${PROFILE}.<cloud> (gcp | do | azure | aws), never in the shared file - remove them from ${path.basename(ENV_FILE)}.\n` +
+        `  Simplest: cp .env.example ${path.basename(ENV_FILE)}   (it only holds GitHub/browser/timeout settings)`,
+    );
+  }
+}
 // Settings from the templates (.env.example + .env.<cloud>.example) that no file sets: built-in default.
 if (!process.env.E2E_SETTINGS_CHECKED) {
   process.env.E2E_SETTINGS_CHECKED = '1';
@@ -43,9 +60,13 @@ if (!process.env.E2E_SETTINGS_CHECKED) {
     );
   }
 }
-if (PROFILE && !process.env.E2E_PROFILE_SHOWN) {
+if (!process.env.E2E_PROFILE_SHOWN) {
   process.env.E2E_PROFILE_SHOWN = '1';
-  console.log(`Profile: ${PROFILE} (${ENV_FILES.map((f) => path.basename(f)).join(', ')}, .auth/${PROFILE}/, output/${PROFILE}/)`);
+  const bar = '='.repeat(72);
+  console.log(
+    `${bar}\n  ACCOUNT PROFILE: ${PROFILE}   (cloud: ${CLOUD}, chosen by ${PROFILE_SOURCE})\n` +
+      `  settings: ${ENV_FILES.map((f) => path.basename(f)).join(' + ')}   sign-ins: .auth/${PROFILE}/   keys: output/${PROFILE}/\n${bar}`,
+  );
 }
 
 // One run ID shared by the main process and every worker, so all tests use the
@@ -68,8 +89,8 @@ export default defineConfig({
   // The GCP Console is slow (the IAM page alone can spin for minutes), so allow 15 min per test.
   timeout: 15 * 60_000,
   expect: { timeout: 30_000 },
-  reporter: [['list'], ['html', { open: 'never', outputFolder: PROFILE ? `playwright-report/${PROFILE}` : 'playwright-report' }]],
-  outputDir: PROFILE ? `test-results/${PROFILE}` : 'test-results',
+  reporter: [['list'], ['html', { open: 'never', outputFolder: `playwright-report/${PROFILE}` }]],
+  outputDir: `test-results/${PROFILE}`,
 
   use: {
     headless,
@@ -116,7 +137,9 @@ export default defineConfig({
       name: 'cluster',
       testMatch: /gke-cluster-pipeline\.spec\.ts/,
       dependencies: fullFlow ? ['gcp-console'] : ['setup'],
-      use: { storageState: GITHUB_AUTH_FILE },
+      // Cluster runs follow GitHub for 15-45 min; saving a trace/video that long can fail after the run
+      // already succeeded (ENOENT on close). Failure screenshots are still kept.
+      use: { storageState: GITHUB_AUTH_FILE, trace: 'off', video: 'off' },
     },
     {
       // DigitalOcean: API token + Spaces access key (reused while they work, else created in the panel).
@@ -138,7 +161,9 @@ export default defineConfig({
       name: 'do-cluster',
       testMatch: /do-cluster-pipeline\.spec\.ts/,
       dependencies: doFullFlow ? ['do-console'] : ['setup'],
-      use: { storageState: GITHUB_AUTH_FILE },
+      // Cluster runs follow GitHub for 15-45 min; saving a trace/video that long can fail after the run
+      // already succeeded (ENOENT on close). Failure screenshots are still kept.
+      use: { storageState: GITHUB_AUTH_FILE, trace: 'off', video: 'off' },
     },
     {
       // Azure: service principal + client secret + roles (reused while they work, else made with the Azure APIs as you).
@@ -166,10 +191,12 @@ export default defineConfig({
       name: 'az-cluster',
       testMatch: /az-cluster-pipeline\.spec\.ts/,
       dependencies: azFullFlow ? ['az-portal'] : ['setup'],
-      use: { storageState: GITHUB_AUTH_FILE },
+      // Cluster runs follow GitHub for 15-45 min; saving a trace/video that long can fail after the run
+      // already succeeded (ENOENT on close). Failure screenshots are still kept.
+      use: { storageState: GITHUB_AUTH_FILE, trace: 'off', video: 'off' },
     },
     {
-      // AWS: deployer IAM user + its policies + access key (reused while they work, else made in CloudShell).
+      // AWS: deployer IAM user + its policies + access key (reused while they work, else clicked in the IAM console).
       name: 'aws-console',
       testMatch: /aws-credentials\.spec\.ts/,
       dependencies: ['setup'],
@@ -188,7 +215,9 @@ export default defineConfig({
       name: 'aws-cluster',
       testMatch: /aws-cluster-pipeline\.spec\.ts/,
       dependencies: awsFullFlow ? ['aws-console'] : ['setup'],
-      use: { storageState: GITHUB_AUTH_FILE },
+      // Cluster runs follow GitHub for 15-45 min; saving a trace/video that long can fail after the run
+      // already succeeded (ENOENT on close). Failure screenshots are still kept.
+      use: { storageState: GITHUB_AUTH_FILE, trace: 'off', video: 'off' },
     },
   ],
 });
