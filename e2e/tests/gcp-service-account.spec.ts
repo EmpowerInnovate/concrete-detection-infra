@@ -1,3 +1,5 @@
+import path from 'node:path';
+import { CLOUD_ENV_FILE } from '../lib/profile';
 import { test, expect } from '@playwright/test';
 import fs from 'node:fs';
 import { cfg, githubCfg, keyFiles, REQUIRED_ROLES } from '../lib/config';
@@ -155,7 +157,7 @@ test.describe(`GCP service account "${cfg.saId}" in project "${cfg.projectId}"`,
     const status = await bucketStatus(token, bucket);
     if (status === 'ours') return console.log(`gs://${bucket} exists - the pipelines use it.`);
     if (status === 'taken') {
-      throw new Error(`gs://${bucket} belongs to another project (bucket names are global). Set GCP_BACKEND_BUCKET in .env.gcp to a unique name.`);
+      throw new Error(`gs://${bucket} belongs to another project (bucket names are global). Leave GCP_BACKEND_BUCKET empty in ${path.basename(CLOUD_ENV_FILE)} (= <project-id>-terraform-state) or set another unique name.`);
     }
     if (!cfg.createBackendBucket || !cfg.isRealAccount) {
       throw new Error(`gs://${bucket} doesn't exist. Create it, or run with SA_ID set and CREATE_BACKEND_BUCKET=true.`);

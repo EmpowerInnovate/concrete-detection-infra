@@ -1,3 +1,5 @@
+import path from 'node:path';
+import { CLOUD_ENV_FILE } from '../lib/profile';
 import { test, expect } from '@playwright/test';
 import fs from 'node:fs';
 import { cfg, clusterCfg, keyFiles, REQUIRED_ROLES } from '../lib/config';
@@ -41,7 +43,7 @@ async function clusterNames(keyFile: string): Promise<string[] | undefined> {
 
 test(`delete the cluster service account "${cfg.saId}" (roles, account, local key files)`, async ({ page }) => {
   test.setTimeout(20 * 60_000);
-  if (!cfg.isRealAccount) throw new Error('Set SA_ID in .env.gcp to the cluster service account to delete.');
+  if (!cfg.isRealAccount) throw new Error(`Set SA_ID in ${path.basename(CLOUD_ENV_FILE)} to the cluster service account to delete.`);
   const files = keyFiles(cfg.saId);
   const gcp = new GcpConsole(page);
 

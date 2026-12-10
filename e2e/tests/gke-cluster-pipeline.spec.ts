@@ -1,3 +1,5 @@
+import path from 'node:path';
+import { CLOUD_ENV_FILE } from '../lib/profile';
 import { test, expect } from '@playwright/test';
 import fs from 'node:fs';
 import { cfg, choiceInputs, clusterCfg, emailOf, githubCfg, keyFiles } from '../lib/config';
@@ -26,7 +28,7 @@ test(`${clusterCfg.action} GKE cluster "${clusterCfg.clusterName}" with the depl
   test.setTimeout(clusterCfg.timeoutMs + githubCfg.manualWaitMs + 10 * 60_000);
 
   const accountId = cfg.saId;
-  if (!cfg.isRealAccount) throw new Error('Set SA_ID in .env.gcp to the cluster service account (made by npm run gcp:credentials).');
+  if (!cfg.isRealAccount) throw new Error(`Set SA_ID in ${path.basename(CLOUD_ENV_FILE)} to the cluster service account (made by npm run gcp:credentials).`);
   const b64File = keyFiles(accountId).b64;
   if (!fs.existsSync(b64File)) throw new Error(`${b64File} not found. Create the account and its key first: npm run gcp:credentials (or npm run gcp:all).`);
   const keyBase64 = fs.readFileSync(b64File, 'utf8').trim();

@@ -1,8 +1,10 @@
+import path from 'node:path';
+import { CLOUD_ENV_FILE } from '../lib/profile';
 import { test, expect } from '@playwright/test';
 import fs from 'node:fs';
 import { azCfg } from '../lib/config';
 import {
-  AzurePortal, ROLES, armToken, assignRole, defaultStorageAccount, ensureApp, ensureStateBackend, expectValidCredentials,
+  AzurePortal, ROLES, armToken, assignRole, defaultStorageAccount, ensureApp, registerStorageProvider, ensureStateBackend, expectValidCredentials,
   loadCredentials, newClientSecret, rolesOf, saveCredentials, storageAccountStatus, subscriptionState, tenantOfSubscription,
   type AzureCredentials, type RoleName,
 } from '../lib/azure';
@@ -39,14 +41,21 @@ const expiryDays = () => Number(azCfg.secretExpiry.match(/\d+/)?.[0] ?? 180);
 
 test('1. app registration + service principal + client secret (reused if the secret still works, else created)', async ({ browser }) => {
   test.setTimeout(20 * 60_000);
-  if (!azCfg.subscriptionId) {
-    throw new Error('Set AZ_SUBSCRIPTION_ID in e2e/.env.azure (Azure Portal -> Subscriptions -> Subscription ID).');
+  // Subscription: AZ_SUBSCRIPTION_ID, else the one saved last time, else found from your Portal sign-in.
+  let subscriptionId = azCfg.subscriptionId || loadCredentials().subscriptionId || '';
+  if (!subscriptionId) {
+    const found = await withPortal(browser, (az) => az.discoverSubscription());
+    subscriptionId = found.subscriptionId;
+    console.log(
+      `AZ_SUBSCRIPTION_ID is not set - using your subscription "${found.name}" (${subscriptionId}).` +
+        (found.all.length > 1 ? ` Others: ${found.all.slice(1).join(', ')} - set AZ_SUBSCRIPTION_ID in ${path.basename(CLOUD_ENV_FILE)} to pick another.` : ''),
+    );
   }
-  const tenantId = azCfg.tenantId || (await tenantOfSubscription(azCfg.subscriptionId));
-  let creds: AzureCredentials = { ...loadCredentials(), subscriptionId: azCfg.subscriptionId, tenantId, appName: azCfg.appName };
-  console.log(`Subscription ${azCfg.subscriptionId}, tenant ${tenantId}.`);
+  const tenantId = azCfg.tenantId || (await tenantOfSubscription(subscriptionId));
+  let creds: AzureCredentials = { ...loadCredentials(), subscriptionId, tenantId, appName: azCfg.appName };
+  console.log(`Subscription ${subscriptionId}, tenant ${tenantId}.`);
 
-  const sameApp = loadCredentials().appName === azCfg.appName;
+  const sameApp = loadCredentials().appName === azCfg.appName && loadCredentials().subscriptionId === subscriptionId;
   if (!azCfg.newSecret && sameApp && (await armToken(creds))) {
     console.log(`Reusing service principal "${azCfg.appName}" (${creds.clientId}) - its saved secret still works.`);
     saveCredentials(creds);
@@ -129,8 +138,18 @@ test('3. subscription is Enabled, Terraform state storage (created if missing)',
   const name = azCfg.storageAccount || creds.storageAccount || defaultStorageAccount(creds.subscriptionId!);
   await test.step(`Storage account "${name}" is ours or free`, async () => {
     expect(name, 'storage account names are 3-24 lowercase letters/digits').toMatch(/^[a-z0-9]{3,24}$/);
-    const status = await storageAccountStatus(t!.token, creds.subscriptionId!, name);
+    // A new subscription needs the Storage provider registered, and roles assigned a moment ago take a
+    // few minutes to apply: until then Azure can't answer, so ask again for up to 5 minutes.
+    await registerStorageProvider(t!.token, creds.subscriptionId!).catch(() => {});
+    let status = await storageAccountStatus(t!.token, creds.subscriptionId!, name);
+    for (let i = 1; status === 'unknown' && i <= 10; i++) {
+      console.log(`  Azure can't check the storage name yet (new roles still applying) - asking again in 30 s (${i}/10).`);
+      await new Promise((r) => setTimeout(r, 30_000));
+      status = await storageAccountStatus(t!.token, creds.subscriptionId!, name);
+    }
+    expect(status, `Azure did not answer whether "${name}" is free - run again in a few minutes.`).not.toBe('unknown');
     expect(status, `Storage account name "${name}" is taken by someone else. Set another one in AZ_STORAGE_ACCOUNT.`).not.toBe('taken');
+    console.log(status === 'ours' ? `  Storage account "${name}" exists in this subscription - reusing it.` : `  Storage account name "${name}" is free.`);
   });
 
   let group = '';
