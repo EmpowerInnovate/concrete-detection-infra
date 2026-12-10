@@ -5,6 +5,8 @@ This repository contains the Infrastructure-as-Code (IaC) workflows and Terrafor
 For a detailed visual mapping of the IAM role hierarchy and architecture for GCP, refer to the [Service Account Architecture Diagram](service_account_architecture_diagram.md).
 
 > **Automated (Playwright):** [`e2e/`](e2e/README.md) does the manual GCP Console, DigitalOcean, Azure Portal and AWS Console steps (service account, roles, key; API token, Spaces key; service principal, secret, roles; IAM user, policies, access key) in a real browser, then starts **Deploy Kubernetes Cluster** and follows it. GCP: `cd e2e && npm run gcp:all` (one cluster service account + new key + cluster, see [the architecture diagram](service_account_architecture_diagram.md#4-automated-with-playwright-e2e)); DigitalOcean: `cd e2e && npm run do:all`; Azure: `cd e2e && npm run azure:all`; AWS: `cd e2e && npm run aws:all`. See [e2e/README.md](e2e/README.md).
+>
+> **Any cloud account:** each person's accounts are a *profile* (`piyush`, `mahesh`). Choose one with `cd e2e && npm run use <profile>`, then run the commands above. A new GCP project or a new DigitalOcean, Azure or AWS account needs only new `e2e/.env.<profile>.<cloud>` files (for GCP just `GCP_PROJECT_ID`) - no code changes. See [e2e/PROFILES.md](e2e/PROFILES.md).
 
 ---
 
