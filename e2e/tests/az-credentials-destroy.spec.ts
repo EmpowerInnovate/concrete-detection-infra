@@ -24,16 +24,17 @@ test.skip(process.env.AZ_DESTROY !== '1', 'Runs only with npm run azure:credenti
 test(`delete service principal "${azCfg.appName}" and its roles (the state storage is kept)`, async ({ browser }) => {
   test.setTimeout(20 * 60_000);
   const saved = loadCredentials();
-  const subscriptionId = azCfg.subscriptionId || saved.subscriptionId;
-  if (!subscriptionId) throw new Error('Set AZ_SUBSCRIPTION_ID in e2e/.env.azure.');
-  const tenantId = azCfg.tenantId || saved.tenantId || (await tenantOfSubscription(subscriptionId));
   const name = azCfg.appName;
-  // Keep only what describes the state storage.
-  const keep = { subscriptionId, tenantId, storageAccount: saved.storageAccount, stateResourceGroup: saved.stateResourceGroup };
 
   const context = await browser.newContext({ storageState: fs.existsSync(AZ_AUTH_FILE) ? AZ_AUTH_FILE : undefined });
   const az = new AzurePortal(await context.newPage());
   try {
+    // Subscription: AZ_SUBSCRIPTION_ID, else the saved one, else found from your Portal sign-in.
+    const subscriptionId = azCfg.subscriptionId || saved.subscriptionId || (await az.discoverSubscription()).subscriptionId;
+    const tenantId = azCfg.tenantId || saved.tenantId || (await tenantOfSubscription(subscriptionId));
+    // Keep only what describes the state storage.
+    const keep = { subscriptionId, tenantId, storageAccount: saved.storageAccount, stateResourceGroup: saved.stateResourceGroup };
+
     const userArm = await az.userArmToken(subscriptionId, tenantId);
     if (!userArm) throw new Error('Could not get your Azure Resource Manager session from the Portal. Run `npm run azure:auth`, then try again.');
 

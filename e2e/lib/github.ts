@@ -39,6 +39,19 @@ export class GitHubActions {
    * with the input's description, so try the name first, then the description from the YAML.
    */
   private async field(panel: Locator, input: string, def: WorkflowInput): Promise<Locator> {
+    // The form can still be rendering its inputs; look again for a while before giving up.
+    const deadline = Date.now() + 20_000;
+    for (;;) {
+      const found = await this.findField(panel, input, def);
+      if (found) return found;
+      if (Date.now() > deadline) break;
+      await this.page.waitForTimeout(1_000);
+    }
+    throw new Error(`Workflow input "${input}" not found in the "Run workflow" form. Update lib/github.ts.`);
+  }
+
+  /** One attempt to find the field of an input; null if it isn't there (yet). */
+  private async findField(panel: Locator, input: string, def: WorkflowInput): Promise<Locator | null> {
     const byName = panel.locator(`[name="inputs[${input}]"]`);
     if (await byName.count()) return byName.first();
     if (def.description) {
@@ -72,7 +85,7 @@ export class GitHubActions {
       }, [def.description, tag] as const);
       if (found) return panel.locator(`[data-e2e-input="${tag}"]`).first();
     }
-    throw new Error(`Workflow input "${input}" not found in the "Run workflow" form. Update lib/github.ts.`);
+    return null;
   }
 
 
@@ -113,6 +126,21 @@ export class GitHubActions {
 
   /** Workflow page each started run belongs to; its run list shows the run's status. */
   private workflowPageOf = new Map<string, string>();
+
+  /**
+   * The "Run workflow" dialog opens with a spinner ("Loading workflow details.") and a disabled
+   * "Run workflow" button; its inputs appear only after that. Wait for it (a big workflow takes a few seconds).
+   */
+  private async waitForFormLoaded(panel: Locator): Promise<void> {
+    await panel
+      .getByText(/Loading workflow details/i)
+      .first()
+      .waitFor({ state: 'hidden', timeout: 60_000 })
+      .catch(() => console.log('  The "Run workflow" form is still loading after 60 s - trying anyway.'));
+    await expect(panel.getByRole('button', { name: 'Run workflow', exact: true }).last())
+      .toBeEnabled({ timeout: 30_000 })
+      .catch(() => {});
+  }
 
   /** Opens the workflow, fills "Run workflow" with `inputs`, starts it and returns the run URL. */
   /**
@@ -169,6 +197,7 @@ export class GitHubActions {
       }
     }
     if (!formOpen && !opts.manual) throw new Error('The "Run workflow" form did not open.');
+    if (formOpen) await this.waitForFormLoaded(panel);
 
     const shown = (input: string, value: string) =>
       secretInputs.includes(input) ? `(key, ${value.length} characters)` : value;
@@ -304,7 +333,16 @@ export class GitHubActions {
   private async statusFromRunList(runId: string): Promise<string> {
     const item = this.page.getByRole('listitem').filter({ has: this.page.locator(`a[href*="/actions/runs/${runId}"]`) }).first();
     if (!(await item.isVisible({ timeout: 10_000 }).catch(() => false))) return '';
-    const label = ((await item.getAttribute('aria-label')) || (await item.innerText().catch(() => ''))).toLowerCase();
+    // The status is in the item's own label, or only on its status icon (aria-label / title / tooltip).
+    const label = (
+      (await item
+        .evaluate((el) =>
+          [el.getAttribute('aria-label') ?? '', ...[...el.querySelectorAll('[aria-label], [title], [role="tooltip"]')].map(
+            (e) => e.getAttribute('aria-label') || e.getAttribute('title') || e.textContent || '',
+          )].join(' | '),
+        )
+        .catch(() => '')) || (await item.innerText().catch(() => ''))
+    ).toLowerCase();
     if (/completed successfully|^success/.test(label)) return 'Success';
     if (/startup failure/.test(label)) return 'Startup failure';
     if (/timed out/.test(label)) return 'Timed out';
@@ -315,6 +353,37 @@ export class GitHubActions {
     if (/queued/.test(label)) return 'Queued';
     if (/waiting|pending|requested/.test(label)) return 'Waiting';
     return '';
+  }
+
+  /**
+   * Status from GitHub's REST API (public repos need no sign-in): independent of the page layout.
+   * '' when the API can't be used (private repo, rate limit, network) - the page is read instead.
+   */
+  private async statusFromApi(runId: string): Promise<string> {
+    const res = await this.page
+      .context()
+      .request.get(`https://api.github.com/repos/${this.repo}/actions/runs/${runId}`, {
+        headers: { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' },
+        timeout: 15_000,
+      })
+      .catch(() => null);
+    if (!res || !res.ok()) return '';
+    const run = (await res.json().catch(() => ({}))) as { status?: string; conclusion?: string | null };
+    if (run.status !== 'completed') {
+      return run.status === 'in_progress' ? 'In progress' : run.status === 'queued' ? 'Queued' : run.status ? 'Waiting' : '';
+    }
+    const byConclusion: Record<string, string> = {
+      success: 'Success',
+      failure: 'Failure',
+      cancelled: 'Cancelled',
+      skipped: 'Skipped',
+      timed_out: 'Timed out',
+      startup_failure: 'Startup failure',
+      neutral: 'Success',
+      stale: 'Cancelled',
+      action_required: 'Failure',
+    };
+    return byConclusion[run.conclusion ?? ''] ?? 'Failure';
   }
 
   /** Status from the run page text ("Status  Success"); fallback for older GitHub layouts. */
@@ -335,8 +404,8 @@ export class GitHubActions {
     let last = '';
     console.log(`  Following ${runUrl} (checks every 30 s)`);
     while (Date.now() < deadline) {
-      let status = '';
-      if (workflowUrl) {
+      let status = await this.statusFromApi(runId);
+      if (!status && workflowUrl) {
         await this.goto(workflowUrl);
         status = await this.statusFromRunList(runId);
       }

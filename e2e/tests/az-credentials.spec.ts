@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { CLOUD_ENV_FILE } from '../lib/profile';
+import { CLOUD_ENV_FILE, PROFILE } from '../lib/profile';
 import { test, expect } from '@playwright/test';
 import fs from 'node:fs';
 import { azCfg } from '../lib/config';
@@ -108,6 +108,15 @@ test('2. Contributor + User Access Administrator on the subscription (missing on
             error = await assignRole(userToken, creds.subscriptionId!, role, principalId);
             if (!error || !/PrincipalNotFound/i.test(error)) break;
             await new Promise((r) => setTimeout(r, 10_000));
+          }
+          if (error && /RequestDisallowedByAzure|MFA/i.test(error)) {
+            // Azure requires multi-factor sign-in for every change to resources (mandatory MFA, aka.ms/MFAforAzure).
+            throw new Error(
+              `Azure refused to assign ${role}: your Portal sign-in was made without MFA, and Azure now requires MFA for every change.\n` +
+                `  1. Turn on MFA for this account (Microsoft Authenticator): https://aka.ms/MFAforAzure\n` +
+                `  2. Sign in again with MFA: rm .auth/${PROFILE}/azure-user.json && PROFILE=${PROFILE} npm run azure:auth\n` +
+                `  3. Run the command again.`,
+            );
           }
           if (error) throw new Error(`Could not assign ${role} to "${creds.appName}": ${error}. Your account must be Owner (or User Access Administrator) on the subscription.`);
           console.log(`  ${role}: assigned.`);

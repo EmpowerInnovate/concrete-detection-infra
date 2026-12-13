@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { azCfg } from './config';
+import { CLOUD_ENV_FILE } from './profile';
 import { waitForAzureSignIn } from './signin';
 
 // ---------------------------------------------------------------- saved credentials
@@ -157,14 +158,35 @@ export function defaultStorageAccount(subscriptionId: string): string {
 }
 
 /** 'ours' if the storage account already exists in this subscription, 'free' if the name is available, else 'taken'. */
-export async function storageAccountStatus(token: string, subscriptionId: string, name: string): Promise<'ours' | 'free' | 'taken'> {
+/**
+ * 'ours' if the storage account already exists in this subscription, 'free' if the name is available,
+ * 'taken' only when Azure says it already exists elsewhere, and 'unknown' when Azure won't answer yet
+ * (a role assigned seconds ago, or the Storage provider not registered on a new subscription).
+ */
+export async function storageAccountStatus(token: string, subscriptionId: string, name: string): Promise<'ours' | 'free' | 'taken' | 'unknown'> {
   const list = await arm<{ value?: { name: string }[] }>(
     token, `/subscriptions/${subscriptionId}/providers/Microsoft.Storage/storageAccounts?api-version=2023-01-01`);
+  if (list.status !== 200) return 'unknown';
   if ((list.body.value ?? []).some((a) => a.name === name)) return 'ours';
-  const check = await arm<{ nameAvailable?: boolean }>(
+  const check = await arm<{ nameAvailable?: boolean; reason?: string }>(
     token, `/subscriptions/${subscriptionId}/providers/Microsoft.Storage/checkNameAvailability?api-version=2023-01-01`,
     { method: 'POST', body: JSON.stringify({ name, type: 'Microsoft.Storage/storageAccounts' }) });
-  return check.body.nameAvailable ? 'free' : 'taken';
+  if (check.status !== 200) return 'unknown';
+  if (check.body.nameAvailable) return 'free';
+  return check.body.reason === 'AlreadyExists' ? 'taken' : 'unknown';
+}
+
+/** Registers the Microsoft.Storage provider on the subscription if needed (new subscriptions start without it). */
+export async function registerStorageProvider(token: string, subscriptionId: string): Promise<void> {
+  const sub = `/subscriptions/${subscriptionId}`;
+  const prov = await arm<{ registrationState?: string }>(token, `${sub}/providers/Microsoft.Storage?api-version=2021-04-01`);
+  if (prov.body.registrationState === 'Registered') return;
+  await arm(token, `${sub}/providers/Microsoft.Storage/register?api-version=2021-04-01`, { method: 'POST' });
+  for (let i = 0; i < 36; i++) {
+    const p = await arm<{ registrationState?: string }>(token, `${sub}/providers/Microsoft.Storage?api-version=2021-04-01`);
+    if (p.body.registrationState === 'Registered') return;
+    await new Promise((r) => setTimeout(r, 5_000));
+  }
 }
 
 /** Resource group of an existing storage account in this subscription (read from its ID). */
@@ -402,7 +424,7 @@ export class AzurePortal {
       if (!auth?.startsWith('Bearer ')) return;
       try {
         const claims = JSON.parse(Buffer.from(auth.slice(7).split('.')[1], 'base64url').toString('utf8'));
-        if (String(claims.tid).toLowerCase() === tenantId.toLowerCase()) token = auth.slice(7);
+        if (!tenantId || String(claims.tid).toLowerCase() === tenantId.toLowerCase()) token = auth.slice(7);
       } catch {
         /* not a JWT */
       }
@@ -410,8 +432,20 @@ export class AzurePortal {
     const context = this.page.context();
     context.on('request', onRequest);
     try {
+      // The Portal can sit on its loading screen for a minute or more: wait up to 90 s, then reload once.
       await this.goto(hashPath);
-      for (let i = 0; !token && i < 30; i++) await this.page.waitForTimeout(1_000);
+      for (let i = 0; !token && i < 90; i++) {
+        await this.page.waitForTimeout(1_000);
+        // The session may expire while the Portal loads: it then moves to the Microsoft sign-in page.
+        if (!token && i % 10 === 9 && new URL(this.page.url()).hostname !== 'portal.azure.com') {
+          if (await waitForAzureSignIn(this.page)) await this.goto(hashPath);
+        }
+      }
+      if (!token) {
+        console.log(`  The Azure Portal is slow to load - reloading it once (waiting for ${host}).`);
+        await this.page.reload({ waitUntil: 'domcontentloaded' }).catch(() => {});
+        for (let i = 0; !token && i < 90; i++) await this.page.waitForTimeout(1_000);
+      }
     } finally {
       context.off('request', onRequest);
     }
@@ -421,6 +455,53 @@ export class AzurePortal {
   /** Your Azure Resource Manager token (role assignments), from the Portal's calls on the subscription's IAM blade. */
   async userArmToken(subscriptionId: string, tenantId: string): Promise<string | undefined> {
     return this.userToken('management.azure.com', `#@/resource/subscriptions/${subscriptionId}/users`, tenantId);
+  }
+
+  /**
+   * The subscription to use when AZ_SUBSCRIPTION_ID is not set: read from your Portal sign-in. Picks the
+   * only Enabled subscription you can see, or the first Enabled one (by name) if there are several.
+   */
+  async discoverSubscription(): Promise<{ subscriptionId: string; tenantId: string; name: string; all: string[] }> {
+    type Sub = { subscriptionId: string; tenantId: string; displayName: string; state: string };
+    const blade = '#browse/Microsoft.Resources%2Fsubscriptions';
+    const first = await this.userToken('management.azure.com', blade, '');
+    if (!first) throw new Error(`Could not read your subscriptions from the Azure Portal. Run \`npm run azure:auth\` and sign in, or set AZ_SUBSCRIPTION_ID in ${path.basename(CLOUD_ENV_FILE)}.`);
+    const tidOf = (t: string) => {
+      try { return String(JSON.parse(Buffer.from(t.split('.')[1], 'base64url').toString('utf8')).tid); } catch { return ''; }
+    };
+
+    // An account can belong to several directories (tenants); a subscription is only listed with a
+    // token for its own directory. So: list your directories, then each one's subscriptions, opening the
+    // Portal in that directory to get its token (portal.azure.com/<tenant-id>/...).
+    const tenantsR = await arm<{ value?: { tenantId: string; displayName?: string }[] }>(first, '/tenants?api-version=2022-12-01');
+    const tenants = [...new Set([tidOf(first), ...(tenantsR.body.value ?? []).map((t) => t.tenantId)].filter(Boolean))];
+    console.log(`  Your account is in ${tenants.length} Azure director${tenants.length === 1 ? 'y' : 'ies'}: ${tenants.join(', ')}`);
+
+    const subs: Sub[] = [];
+    for (const tid of tenants.slice(0, 6)) {
+      const token = tid === tidOf(first) ? first : await this.userToken('management.azure.com', `${tid}/${blade}`, tid);
+      if (!token) {
+        console.log(`  Directory ${tid}: could not open the Portal there - skipped.`);
+        continue;
+      }
+      const r = await arm<{ value?: Sub[] }>(token, '/subscriptions?api-version=2022-12-01');
+      const found = r.status === 200 ? r.body.value ?? [] : [];
+      console.log(`  Directory ${tid}: ${found.length ? found.map((x) => `${x.displayName} (${x.state})`).join(', ') : `no subscriptions${r.status === 200 ? '' : ` (HTTP ${r.status})`}`}`);
+      for (const x of found) if (!subs.some((y) => y.subscriptionId === x.subscriptionId)) subs.push(x);
+    }
+
+    subs.sort((x, y) => x.displayName.localeCompare(y.displayName));
+    const enabled = subs.filter((x) => x.state === 'Enabled');
+    const pick = enabled[0];
+    if (!pick) {
+      throw new Error(
+        subs.length
+          ? `No Enabled subscription for your account (${subs.map((x) => `${x.displayName}: ${x.state}`).join(', ')}). Re-enable one in the Portal, or set AZ_SUBSCRIPTION_ID in ${path.basename(CLOUD_ENV_FILE)}.`
+          : `Azure lists no subscription for this account in any of its directories. If you just signed up, it can take a few minutes to appear - run again. ` +
+            `Otherwise finish the sign-up (https://signup.azure.com) until the Portal's Subscriptions page shows one as Active.`,
+      );
+    }
+    return { subscriptionId: pick.subscriptionId, tenantId: pick.tenantId, name: pick.displayName, all: enabled.map((x) => `${x.displayName} (${x.subscriptionId})`) };
   }
 
   /** Your Microsoft Graph token (app registrations), from the Portal's calls on the App registrations blade. */

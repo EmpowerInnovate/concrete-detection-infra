@@ -1,9 +1,8 @@
-import { expect, type Browser, type Locator, type Page } from '@playwright/test';
+import { expect, type Download, type Locator, type Page } from '@playwright/test';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { awsCfg } from './config';
-import { AWS_AUTH_FILE } from './paths';
 import { OUTPUT_DIR } from './profile';
 import { waitForAwsSignIn } from './signin';
 
@@ -235,203 +234,295 @@ export function expectValidCredentials(c: AwsCredentials) {
   expect(c.stateBucket, 'state bucket').toMatch(BUCKET_RE);
 }
 
-// ---------------------------------------------------------------- AWS CloudShell (as you, nothing to click)
+// ---------------------------------------------------------------- AWS Console
+
+const CONSOLE = 'https://us-east-1.console.aws.amazon.com/iam/home';
 
 /**
- * Runs a Python script in AWS CloudShell, i.e. with YOUR signed-in console identity, and returns the
- * JSON object the script writes to the file named in $OUT. CloudShell has the AWS CLI and boto3
- * preinstalled, so creating or deleting the deployer user needs no console clicks at all.
+ * Page object for the IAM console: deployer user, its policies and its access key.
  *
- * The script is typed into the terminal as one base64 line; its result file is fetched with
- * CloudShell's "Actions -> Download file" and then removed from CloudShell. A failure throws with the
- * reason and a screenshot in output/ - you are never asked to do the step by hand.
+ * Every step is clicked by the test, and every result is confirmed afterwards (read from the page,
+ * or checked with the AWS APIs). If a step can't be done, the run stops with the reason and a
+ * screenshot in output/ - you are never asked to click anything.
  */
-export class AwsCloudShell {
-  constructor(readonly page: Page, readonly region: string) {}
+export class AwsConsole {
+  constructor(readonly page: Page) {}
 
-  private url = () => `https://${this.region}.console.aws.amazon.com/cloudshell/home?region=${this.region}`;
-
-  private frames() {
-    return [this.page.mainFrame(), ...this.page.frames().filter((f) => f !== this.page.mainFrame())];
+  async goto(hashPath: string): Promise<void> {
+    const url = `${CONSOLE}${hashPath}`;
+    if (this.page.url() === url) await this.page.reload({ waitUntil: 'domcontentloaded' });
+    else await this.page.goto(url, { waitUntil: 'domcontentloaded' });
+    if (await waitForAwsSignIn(this.page)) await this.page.goto(url, { waitUntil: 'domcontentloaded' });
+    await this.page.waitForTimeout(3_000);
   }
 
-  private async first(build: (f: ReturnType<AwsCloudShell['frames']>[number]) => Locator, timeoutMs: number): Promise<Locator | undefined> {
+  /** Click the first visible match. */
+  private async click(candidates: Locator[], timeoutMs = 10_000): Promise<boolean> {
     const deadline = Date.now() + timeoutMs;
     do {
-      for (const f of this.frames()) {
-        const el = build(f).filter({ visible: true }).first();
-        if (await el.isVisible().catch(() => false)) return el;
+      for (const c of candidates) {
+        const el = c.filter({ visible: true }).first();
+        if (await el.isVisible().catch(() => false)) {
+          await el.click().catch(() => {});
+          return true;
+        }
       }
       await this.page.waitForTimeout(500);
     } while (Date.now() < deadline);
-    return undefined;
+    return false;
   }
 
-  private async fail(what: string): Promise<never> {
-    const shot = path.join(OUTPUT_DIR, 'aws-cloudshell-error.png');
+  async text(): Promise<string> {
+    return this.page
+      .locator('body')
+      .evaluate((b) => `${(b as HTMLElement).innerText}\n${[...b.querySelectorAll('input, textarea')].map((i) => (i as HTMLInputElement).value).join('\n')}`)
+      .catch(() => '');
+  }
+
+  /** Polls `check` until it returns a value; stops with a screenshot and `what` if it never does. */
+  async waitFor<T>(check: () => Promise<T | undefined>, what: string, timeoutMs = 3 * 60_000): Promise<T> {
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      const v = await check();
+      if (v !== undefined) return v;
+      await this.page.waitForTimeout(3_000);
+    }
+    // test-results/ is wiped by the next run, so keep a screenshot where it survives.
     fs.mkdirSync(OUTPUT_DIR, { recursive: true });
-    await this.page.screenshot({ path: shot }).catch(() => {});
-    throw new Error(`AWS CloudShell: ${what} (screenshot: ${shot}).`);
+    const shot = path.join(OUTPUT_DIR, 'aws-console-error.png');
+    await this.page.screenshot({ path: shot, fullPage: true }).catch(() => {});
+    throw new Error(`AWS Console: ${what} (screenshot: ${shot}).`);
   }
 
-  /** Opens CloudShell (signing in if the session expired) and waits until its terminal accepts input. */
-  async open(): Promise<void> {
-    await this.page.goto(this.url(), { waitUntil: 'domcontentloaded' });
-    if (await waitForAwsSignIn(this.page)) await this.page.goto(this.url(), { waitUntil: 'domcontentloaded' });
-    // First use shows a welcome/tips dialog; a new environment takes a minute or two to start.
-    const deadline = Date.now() + 5 * 60_000;
+  private userArn = (text: string, name: string) =>
+    text.match(new RegExp(`arn:aws:iam::\\d{12}:user/(?:[\\w+=,.@-]+/)*${name.replace(/[.]/g, '\\.')}(?![\\w+=,.@-])`))?.[0];
+
+  /** Does the user exist? Reads its details page (ARN shown) or the "not found" message. */
+  async userExists(name: string): Promise<boolean> {
+    await this.goto(`#/users/details/${name}`);
+    return this.readUserPage(this.page, name);
+  }
+
+  /**
+   * Same check in a separate background tab, so the tab you may be typing in (creating the user by
+   * hand) is never navigated away.
+   */
+  async userExistsInBackground(name: string): Promise<boolean> {
+    const tab = await this.page.context().newPage();
+    try {
+      await tab.goto(`${CONSOLE}#/users/details/${name}`, { waitUntil: 'domcontentloaded' });
+      return await this.readUserPage(tab, name);
+    } catch {
+      return false;
+    } finally {
+      await tab.close().catch(() => {});
+      await this.page.bringToFront().catch(() => {});
+    }
+  }
+
+  private async readUserPage(page: Page, name: string): Promise<boolean> {
+    const deadline = Date.now() + 45_000;
     while (Date.now() < deadline) {
-      const close = await this.first((f) => f.getByRole('dialog').getByRole('button', { name: /^(close|dismiss|get started|ok)$/i }), 1_000);
-      if (close) await close.click().catch(() => {});
-      const term = await this.first((f) => f.locator('.xterm-helper-textarea, .xterm'), 2_000);
-      if (term) {
-        // The terminal is drawn before the shell is ready; give the prompt a moment.
-        await this.page.waitForTimeout(8_000);
-        return;
+      const t = await page.locator('body').innerText().catch(() => '');
+      if (this.userArn(t, name)) return true;
+      if (/cannot be found|NoSuchEntity|does not exist|not found/i.test(t)) return false;
+      await page.waitForTimeout(1_500);
+    }
+    return false;
+  }
+
+  /**
+   * "Attach policies directly" -> for each policy: type it in the table's own search box ("Search items",
+   * not the console's search bar at the top) and tick its checkbox (aria-label = the policy name).
+   */
+  private async pickPolicies(policies: string[], skipAttached = false) {
+    const direct = this.page.locator('input[type="radio"][value="attachPoliciesDirectly"]');
+    if (await direct.count()) await direct.check({ force: true }).catch(() => {});
+    else await this.click([this.page.getByText(/^attach policies directly$/i)], 15_000);
+    for (const p of policies) {
+      const search = this.page.locator('input[type="search"][aria-label="Search items"]').filter({ visible: true }).first();
+      await expect(search, 'policy search box').toBeVisible({ timeout: 30_000 });
+      await search.fill(p);
+      const box = this.page.locator(`input[type="checkbox"][aria-label="${p}"]`).filter({ visible: true }).first();
+      if (skipAttached && !(await box.waitFor({ state: 'visible', timeout: 15_000 }).then(() => true, () => false))) {
+        // "Add permissions" leaves out policies the user already has.
+        console.log(`  ${p} is not offered - the user already has it.`);
+        continue;
       }
+      await expect(box, `policy "${p}" in the list`).toBeVisible({ timeout: 20_000 });
+      if (!(await box.isChecked())) await box.check({ force: true });
+      await expect(box, `policy "${p}" ticked`).toBeChecked();
+      console.log(`  Ticked ${p}.`);
     }
-    await this.fail('the terminal did not open within 5 minutes');
   }
 
-  private async type(line: string): Promise<void> {
-    const term = (await this.first((f) => f.locator('.xterm-screen, .xterm'), 10_000)) ?? (await this.fail('terminal not found'));
-    await term.click().catch(() => {});
-    await this.page.keyboard.type(line, { delay: 0 });
-    await this.page.keyboard.press('Enter');
+  /** Users -> Create user: name, no console access, attach the policies directly. */
+  async createUser(name: string, policies: string[]): Promise<void> {
+    // Each step says in the terminal where it stopped, so a changed console page is easy to spot.
+    const stuck = (what: string) => console.warn(`  Create user: ${what} not found.`);
+    await this.goto('#/users/create');
+    const input = this.page
+      .getByLabel(/user name/i)
+      .or(this.page.getByRole('textbox', { name: /user name/i }))
+      .or(this.page.getByPlaceholder(/user name/i))
+      .filter({ visible: true })
+      .first();
+    if (!(await input.isVisible({ timeout: 30_000 }).catch(() => false))) return stuck('"User name" field');
+    await input.fill(name);
+    if (!(await this.click([this.page.getByRole('button', { name: /^next$/i })]))) return stuck('"Next" (step 1)');
+    await this.pickPolicies(policies);
+    if (!(await this.click([this.page.getByRole('button', { name: /^next$/i })]))) return stuck('"Next" (permissions)');
+    if (!(await this.click([this.page.getByRole('button', { name: /^create user$/i })], 15_000))) return stuck('"Create user"');
+    console.log('  Create user: clicked "Create user".');
+    await this.page.waitForTimeout(5_000);
   }
 
-  /** Actions -> Download file -> `file`. Returns its text, or undefined if CloudShell has no such file (yet). */
-  private async download(file: string): Promise<string | undefined> {
-    const actions = await this.first((f) => f.getByRole('button', { name: /^actions$/i }), 15_000);
-    if (!actions) return this.fail('the "Actions" menu was not found');
-    await actions.click();
-    const item = await this.first((f) => f.getByRole('menuitem', { name: /download file/i }).or(f.getByText(/^download file$/i)), 10_000);
-    if (!item) return this.fail('"Download file" was not found in the Actions menu');
-    await item.click();
-    const dialog = (await this.first((f) => f.getByRole('dialog').filter({ hasText: /download/i }), 10_000)) ?? (await this.fail('the "Download file" dialog did not open'));
-    await dialog.locator('input[type="text"], input:not([type])').first().fill(file);
-    const got = this.page.waitForEvent('download', { timeout: 20_000 }).catch(() => undefined);
-    await dialog.getByRole('button', { name: /^download$/i }).click();
-    const dl = await got;
-    if (!dl) {
-      // File not there yet (CloudShell shows an error): close the dialog and try again later.
-      await this.page.keyboard.press('Escape').catch(() => {});
-      const cancel = await this.first((f) => f.getByRole('dialog').getByRole('button', { name: /^(cancel|close)$/i }), 2_000);
-      if (cancel) await cancel.click().catch(() => {});
-      return undefined;
-    }
-    const p = await dl.path();
-    const text = p ? fs.readFileSync(p, 'utf8') : undefined;
-    await dl.delete().catch(() => {});
-    return text;
+  /** Policy names listed on the user's Permissions tab (directly or via groups). */
+  async listedPolicies(name: string, policies: string[]): Promise<Set<string>> {
+    const t = await this.text();
+    return new Set(policies.filter((p) => new RegExp(`\\b${p}\\b`).test(t) && t.includes(name)));
   }
 
-  /** Runs `python` (gets the result path in os.environ["OUT"]) and returns the JSON it wrote. */
-  async run<T extends { ok: boolean; error?: string }>(python: string, timeoutMs = 5 * 60_000): Promise<T> {
-    const id = crypto.randomBytes(4).toString('hex');
-    const out = `/home/cloudshell-user/crack-e2e-${id}.json`;
-    const b64 = Buffer.from(python, 'utf8').toString('base64');
-    await this.type(`echo ${b64} | base64 -d > /tmp/crack-e2e-${id}.py && OUT=${out} python3 /tmp/crack-e2e-${id}.py; rm -f /tmp/crack-e2e-${id}.py`);
-    const deadline = Date.now() + timeoutMs;
-    let text: string | undefined;
-    while (!text && Date.now() < deadline) {
-      await this.page.waitForTimeout(10_000);
-      text = await this.download(out);
+  /** Add permissions -> Attach policies directly -> tick -> Next -> Add permissions. */
+  async addPolicies(name: string, policies: string[]): Promise<void> {
+    await this.goto(`#/users/details/${name}/add-permissions`);
+    await this.pickPolicies(policies, true);
+    const ticked = this.page.locator('input[type="checkbox"]:checked').filter({ visible: true });
+    if (!(await ticked.count())) return; // nothing left to add
+    await this.page.getByRole('button', { name: 'Next', exact: true }).click();
+    const add = this.page.getByRole('button', { name: 'Add permissions', exact: true }).filter({ visible: true }).last();
+    await expect(add).toBeEnabled({ timeout: 20_000 });
+    await add.click();
+    await this.page.waitForTimeout(5_000);
+  }
+
+  /** Security credentials -> Create access key (CLI). Returns the key pair (secret shown only once). */
+  async createAccessKey(name: string, before: Set<string>): Promise<{ accessKeyId: string; secretAccessKey: string }> {
+    // If you click "Download .csv file", the pair is read from it too.
+    let fromCsv: { accessKeyId: string; secretAccessKey: string } | undefined;
+    const onDownload = async (d: Download) => {
+      const file = await d.path().catch(() => null);
+      const csv = file ? fs.readFileSync(file, 'utf8') : '';
+      const id = csv.match(ACCESS_KEY_RE)?.[0];
+      const secret = csv.match(SECRET_RE)?.[0];
+      if (id && secret && !before.has(id)) fromCsv = { accessKeyId: id, secretAccessKey: secret };
+    };
+    this.page.on('download', onDownload);
+    try {
+      // Step 1: use case "Command Line Interface (CLI)" + the "I understand" box (id ack-risk) -> Next.
+      await this.goto(`#/users/details/${name}/create-access-key`);
+      const cli = this.page.locator('input[type="radio"][value="CLI"]');
+      await expect(cli, '"Command Line Interface (CLI)" option').toBeAttached({ timeout: 30_000 });
+      await cli.check({ force: true });
+      const ack = this.page.locator('#ack-risk');
+      await expect(ack, '"I understand" checkbox').toBeAttached({ timeout: 10_000 });
+      await ack.check({ force: true });
+      await this.page.getByRole('button', { name: 'Next', exact: true }).click();
+      // Step 2 (description, optional) -> Create access key. Step 3 shows the key; the secret after "Show".
+      const create = this.page.getByRole('button', { name: 'Create access key', exact: true }).filter({ visible: true }).last();
+      await expect(create).toBeEnabled({ timeout: 20_000 });
+      await create.click();
+      return await this.waitFor(
+        async () => {
+          if (fromCsv) return fromCsv;
+          // The secret is masked until "Show" is clicked.
+          await this.click([this.page.getByRole('button', { name: /^show$/i }), this.page.getByRole('link', { name: /^show$/i })], 500);
+          const t = await this.text();
+          const id = (t.match(new RegExp(ACCESS_KEY_RE, 'g')) ?? []).find((k) => !before.has(k));
+          if (!id) return undefined;
+          const secrets = (t.match(new RegExp(SECRET_RE, 'g')) ?? []).filter((s) => !s.includes(id));
+          return secrets.length === 1 ? { accessKeyId: id, secretAccessKey: secrets[0] } : undefined;
+        },
+        `could not read the new access key of "${name}" (Security credentials -> Create access key)`,
+      );
+    } finally {
+      this.page.off('download', onDownload);
     }
-    // The result may hold a secret key: never leave it in CloudShell's home folder.
-    await this.type(`rm -f ${out} ${out}.tmp; clear`);
-    if (!text) return this.fail(`no result after ${Math.round(timeoutMs / 60_000)} minutes`);
-    const result = JSON.parse(text) as T;
-    if (!result.ok) throw new Error(`AWS CloudShell: ${result.error ?? 'the script failed'}`);
-    return result;
+  }
+
+  /**
+   * Fills a confirmation dialog's text box with what it asks for: the word in 'type "confirm"' (or
+   * "type X to confirm"), else the box's placeholder, else "confirm".
+   */
+  private async typeConfirmation(dialog: Locator, waitMs = 3_000): Promise<void> {
+    const box = dialog.locator('input[type="text"], input:not([type])').filter({ visible: true }).first();
+    if (!(await box.waitFor({ state: 'visible', timeout: waitMs }).then(() => true, () => false))) return;
+    const text = await dialog.innerText().catch(() => '');
+    const word =
+      text.match(/type\s+["\u201c]([^"\u201d]+)["\u201d]/i)?.[1] ??
+      text.match(/type\s+(\S+)\s+to confirm/i)?.[1] ??
+      ((await box.getAttribute('placeholder')) || 'confirm');
+    await box.fill(word);
+    console.log(`  Typed "${word}" to confirm.`);
+  }
+
+  /**
+   * Users -> the user -> Delete: deactivates its active access keys (the dialog requires that), types
+   * the confirmation word ("confirm"), then Delete user. The console removes the user's keys and policy
+   * attachments with it.
+   */
+  async deleteUser(name: string): Promise<void> {
+    await this.goto(`#/users/details/${name}`);
+    if (!(await this.click([this.page.getByRole('button', { name: /^delete$/i })], 30_000))) {
+      throw new Error(`AWS Console: the "Delete" button of user "${name}" was not found.`);
+    }
+    const dialog = this.page.getByRole('dialog').filter({ visible: true }).filter({ hasText: /delete/i }).last();
+    await expect(dialog, 'delete confirmation').toBeVisible({ timeout: 15_000 });
+    // "User has an active access key ... you must deactivate this access key": click each
+    // "Deactivate access key". That opens a second dialog ("Deactivate access key?") which may ask you to
+    // type a word/the key ID before its "Deactivate" button works. Until the keys are inactive, the
+    // delete dialog's confirm box and "Delete user" stay disabled.
+    const deactivate = dialog.getByRole('button', { name: /deactivate access key/i })
+      .or(this.page.locator('[data-testid="user-delete-modal-access-key-deactivate-btn"]')).filter({ visible: true }).first();
+    const input = dialog.locator('input[type="text"], input:not([type])').filter({ visible: true }).first();
+    // The dialog's body loads a moment after it opens: wait until it shows either a "Deactivate access key"
+    // button or an enabled confirm box - whichever comes first (no fixed waits).
+    const settled = async () => (await deactivate.isVisible().catch(() => false)) || (await input.isEnabled().catch(() => false));
+    await expect.poll(settled, { timeout: 20_000, intervals: [250] }).toBe(true);
+
+    for (let i = 0; i < 4 && (await deactivate.isVisible().catch(() => false)); i++) {
+      await deactivate.click();
+      // Second dialog "Deactivate access key?": its button is data-testid="access-key-confirm-deactivate-btn".
+      const ok = this.page.locator('[data-testid="access-key-confirm-deactivate-btn"]')
+        .or(this.page.getByRole('dialog').filter({ hasText: /deactivate access key\s*\?/i }).getByRole('button', { name: /^deactivate$/i }))
+        .filter({ visible: true }).last();
+      if (await ok.waitFor({ state: 'visible', timeout: 10_000 }).then(() => true, () => false)) {
+        await this.typeConfirmation(this.page.getByRole('dialog').filter({ has: ok }), 500); // only if it asks for a word
+        await expect(ok, '"Deactivate" in the deactivate dialog').toBeEnabled({ timeout: 15_000 });
+        await ok.click();
+        await expect(ok).toBeHidden({ timeout: 30_000 }).catch(() => {});
+      }
+      console.log('  Deactivated an access key of the user (required before deleting it).');
+      // Next key's button, or the confirm box unlocking once no active key is left.
+      await expect.poll(settled, { timeout: 15_000, intervals: [250] }).toBe(true).catch(() => {});
+    }
+    // 'To confirm this deletion, type "confirm".'
+    if (await input.isVisible().catch(() => false)) {
+      await expect(input, 'confirmation box (enabled once the access keys are deactivated)').toBeEnabled({ timeout: 30_000 });
+      await this.typeConfirmation(dialog);
+    }
+    const confirm = dialog.locator('[data-testid="confirm-delete-users"]')
+      .or(dialog.getByRole('button', { name: /^delete( user)?$/i })).filter({ visible: true }).last();
+    await expect(confirm, '"Delete user" in the confirmation').toBeEnabled({ timeout: 20_000 });
+    await confirm.click();
+    // Done when the dialog closes (the console then shows the user list).
+    await expect(confirm, 'delete dialog closed').toBeHidden({ timeout: 30_000 });
+  }
+
+  /** Access key IDs already listed on the user's Security credentials tab. */
+  async existingKeys(name: string): Promise<Set<string>> {
+    await this.goto(`#/users/details/${name}?section=security_credentials`);
+    await this.page.waitForTimeout(3_000);
+    return new Set((await this.text()).match(new RegExp(ACCESS_KEY_RE, 'g')) ?? []);
   }
 }
 
-/** Opens CloudShell with your saved console sign-in, runs `fn`, closes it. */
-export async function withCloudShell<T>(browser: Browser, fn: (cs: AwsCloudShell) => Promise<T>): Promise<T> {
-  const context = await browser.newContext({ storageState: fs.existsSync(AWS_AUTH_FILE) ? AWS_AUTH_FILE : undefined, acceptDownloads: true });
-  try {
-    const cs = new AwsCloudShell(await context.newPage(), awsCfg.region);
-    await cs.open();
-    return await fn(cs);
-  } finally {
-    await context.close().catch((e) => console.warn(`(ignored) closing the console window: ${e.message.split('\n')[0]}`));
-  }
-}
-
-/** Python run in CloudShell: makes the result file atomically (no partial download). */
-const pyPrelude = `import boto3, json, os, traceback
-OUT = os.environ["OUT"]
-def done(r):
-    tmp = OUT + ".tmp"
-    with open(tmp, "w") as f: json.dump(r, f)
-    os.chmod(tmp, 0o600); os.replace(tmp, OUT)
-iam = boto3.client("iam")
-`;
-
-/**
- * CloudShell script: the deployer user (created if missing) with `policies` attached, and - when
- * `newKey` - its old access keys deleted and a new one created (returned in the result).
- */
-export function deployerScript(user: string, policies: string[], newKey: boolean): string {
-  return `${pyPrelude}
-U = ${JSON.stringify(user)}
-try:
-    r = {"ok": True}
-    try:
-        iam.get_user(UserName=U); r["userCreated"] = False
-    except iam.exceptions.NoSuchEntityException:
-        iam.create_user(UserName=U, Tags=[{"Key": "Project", "Value": "crack-detection"}]); r["userCreated"] = True
-    for p in ${JSON.stringify(policies)}:
-        iam.attach_user_policy(UserName=U, PolicyArn="arn:aws:iam::aws:policy/" + p)
-    if ${newKey ? 'True' : 'False'}:
-        old = [k["AccessKeyId"] for k in iam.list_access_keys(UserName=U)["AccessKeyMetadata"]]
-        for k in old: iam.delete_access_key(UserName=U, AccessKeyId=k)
-        r["deletedKeys"] = old
-        k = iam.create_access_key(UserName=U)["AccessKey"]
-        r["accessKeyId"] = k["AccessKeyId"]; r["secretAccessKey"] = k["SecretAccessKey"]
-    r["accountId"] = boto3.client("sts").get_caller_identity()["Account"]
-    done(r)
-except Exception as e:
-    done({"ok": False, "error": str(e)})
-`;
-}
-
-/**
- * CloudShell script: deletes the deployer user and everything attached to it (keys, policies, groups,
- * console password, MFA, ...). Stops without deleting if EKS clusters exist in `region` (unless `force`).
- */
-export function deleteDeployerScript(user: string, region: string, force: boolean): string {
-  return `${pyPrelude}
-U = ${JSON.stringify(user)}
-try:
-    clusters = boto3.client("eks", region_name=${JSON.stringify(region)}).list_clusters()["clusters"]
-    if clusters and not ${force ? 'True' : 'False'}:
-        done({"ok": True, "blockedBy": clusters}); raise SystemExit
-    try:
-        iam.get_user(UserName=U)
-    except iam.exceptions.NoSuchEntityException:
-        done({"ok": True, "missing": True}); raise SystemExit
-    for k in iam.list_access_keys(UserName=U)["AccessKeyMetadata"]: iam.delete_access_key(UserName=U, AccessKeyId=k["AccessKeyId"])
-    for p in iam.list_attached_user_policies(UserName=U)["AttachedPolicies"]: iam.detach_user_policy(UserName=U, PolicyArn=p["PolicyArn"])
-    for n in iam.list_user_policies(UserName=U)["PolicyNames"]: iam.delete_user_policy(UserName=U, PolicyName=n)
-    for g in iam.list_groups_for_user(UserName=U)["Groups"]: iam.remove_user_from_group(UserName=U, GroupName=g["GroupName"])
-    # Rarely-used extras: cleaned best effort (if one is left, delete_user below says which).
-    def quiet(f):
-        try: f()
-        except Exception: pass
-    quiet(lambda: iam.delete_login_profile(UserName=U))
-    quiet(lambda: [iam.delete_signing_certificate(UserName=U, CertificateId=c["CertificateId"]) for c in iam.list_signing_certificates(UserName=U)["Certificates"]])
-    quiet(lambda: [iam.delete_ssh_public_key(UserName=U, SSHPublicKeyId=k["SSHPublicKeyId"]) for k in iam.list_ssh_public_keys(UserName=U)["SSHPublicKeys"]])
-    quiet(lambda: [iam.delete_service_specific_credential(UserName=U, ServiceSpecificCredentialId=c["ServiceSpecificCredentialId"]) for c in iam.list_service_specific_credentials(UserName=U)["ServiceSpecificCredentials"]])
-    for m in iam.list_mfa_devices(UserName=U)["MFADevices"]:
-        quiet(lambda: iam.deactivate_mfa_device(UserName=U, SerialNumber=m["SerialNumber"]))
-        if ":mfa/" in m["SerialNumber"]: quiet(lambda: iam.delete_virtual_mfa_device(SerialNumber=m["SerialNumber"]))
-    iam.delete_user(UserName=U)
-    done({"ok": True, "deleted": True})
-except SystemExit:
-    pass
-except Exception as e:
-    done({"ok": False, "error": str(e)})
-`;
+/** EKS clusters in `region`, read with the deployer key; undefined if the key can't tell. */
+export async function eksClusters(c: AwsCredentials, region: string): Promise<string[] | undefined> {
+  if (!c.accessKeyId || !c.secretAccessKey) return undefined;
+  const url = `https://eks.${region}.amazonaws.com/clusters`;
+  const headers = sigv4({ method: 'GET', url, region, service: 'eks', accessKeyId: c.accessKeyId, secretAccessKey: c.secretAccessKey });
+  const r = await fetchRetry(url, { headers }).catch(() => undefined);
+  if (r?.status !== 200) return undefined;
+  return ((await r.json()) as { clusters?: string[] }).clusters ?? [];
 }

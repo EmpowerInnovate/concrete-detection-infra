@@ -1,44 +1,57 @@
 import { test, expect } from '@playwright/test';
+import fs from 'node:fs';
 import { awsCfg } from '../lib/config';
-import { callerIdentity, deleteDeployerScript, loadCredentials, saveCredentials, withCloudShell } from '../lib/aws';
+import { AwsConsole, callerIdentity, eksClusters, loadCredentials, saveCredentials } from '../lib/aws';
+import { AWS_AUTH_FILE } from '../lib/paths';
 
 /**
- * npm run aws:credentials:destroy - deletes the AWS credentials, all automatic, but NOT the state storage:
- *   the IAM user "crack-detection-eks-deployer" with its access keys and policy attachments.
+ * npm run aws:credentials:destroy - deletes the AWS credentials in the IAM console, but NOT the state storage:
+ *   IAM -> Users -> "crack-detection-eks-deployer" -> Delete (its access keys and policy attachments go with it).
  * The Terraform state (S3 bucket + DynamoDB lock table) is kept, so the next npm run aws:credentials /
  * aws:all makes the user and a new key again and uses the same bucket.
  *
- * Runs a short script in AWS CloudShell as you (your console sign-in), nothing to click. Refuses while
- * an EKS cluster still exists in AWS_REGION (delete it first with npm run aws:cluster:destroy), unless
- * FORCE_CREDENTIALS_DESTROY=true.
+ * Refuses while an EKS cluster still exists in AWS_REGION (delete it first with npm run aws:cluster:destroy),
+ * unless FORCE_CREDENTIALS_DESTROY=true.
  */
 
 test.skip(process.env.AWS_DESTROY !== '1', 'Runs only with npm run aws:credentials:destroy');
 
 test(`delete IAM user "${awsCfg.userName}" and its access keys (the state bucket is kept)`, async ({ browser }) => {
-  test.setTimeout(20 * 60_000);
+  test.setTimeout(15 * 60_000);
   const saved = loadCredentials();
-  const force = process.env.FORCE_CREDENTIALS_DESTROY === 'true';
+  const user = awsCfg.userName;
   // Keep only what describes the state storage.
   const keep = { accountId: saved.accountId, region: saved.region, stateBucket: saved.stateBucket };
 
-  const r = await withCloudShell(browser, (cs) =>
-    cs.run<{ ok: boolean; deleted?: boolean; missing?: boolean; blockedBy?: string[] }>(deleteDeployerScript(awsCfg.userName, awsCfg.region, force)));
-
-  if (r.blockedBy?.length) {
+  const clusters = await eksClusters(saved, awsCfg.region);
+  if (clusters?.length && process.env.FORCE_CREDENTIALS_DESTROY !== 'true') {
     throw new Error(
-      `EKS cluster(s) still exist in ${awsCfg.region}: ${r.blockedBy.join(', ')}. Delete them first (npm run aws:cluster:destroy) - the ` +
+      `EKS cluster(s) still exist in ${awsCfg.region}: ${clusters.join(', ')}. Delete them first (npm run aws:cluster:destroy) - the ` +
         'pipeline needs these credentials for that. To delete the credentials anyway: FORCE_CREDENTIALS_DESTROY=true npm run aws:credentials:destroy',
     );
   }
-  if (r.missing) {
-    console.log(`IAM user "${awsCfg.userName}" does not exist - nothing to delete.`);
-  } else {
-    console.log(`Deleted IAM user "${awsCfg.userName}" with its access keys and policy attachments.`);
-    if (saved.accessKeyId) {
-      // The saved key must stop working (AWS takes a few seconds).
-      await expect.poll(async () => !!(await callerIdentity(saved)), { timeout: 120_000, intervals: [5_000] }).toBe(false);
+
+  const context = await browser.newContext({ storageState: fs.existsSync(AWS_AUTH_FILE) ? AWS_AUTH_FILE : undefined });
+  const aws = new AwsConsole(await context.newPage());
+  try {
+    if (!(await aws.userExists(user))) {
+      console.log(`IAM user "${user}" does not exist - nothing to delete.`);
+    } else {
+      await test.step(`IAM -> Users -> ${user} -> Delete`, async () => {
+        await aws.deleteUser(user);
+        // With a saved key, AWS itself confirms below (the key stops working); otherwise check the user's page.
+        if (!saved.accessKeyId) {
+          await aws.waitFor(async () => ((await aws.userExists(user)) ? undefined : true), `IAM user "${user}" was not deleted`);
+        }
+        console.log(`Deleted IAM user "${user}" with its access keys and policy attachments.`);
+      });
+      if (saved.accessKeyId) {
+        // The saved key must stop working (AWS takes a few seconds).
+        await expect.poll(async () => !!(await callerIdentity(saved)), { timeout: 120_000, intervals: [2_000] }).toBe(false);
+      }
     }
+  } finally {
+    await context.close().catch(() => {});
   }
   saveCredentials(keep);
   console.log(`State bucket kept: ${keep.stateBucket ?? '(not created yet)'} (and the lock table).`);

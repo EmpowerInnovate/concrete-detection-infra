@@ -17,7 +17,7 @@ function errText(e: unknown): string {
 }
 
 /**
- * True when gcloud should be used: installed, signed in, and that account can see GCP_PROJECT_ID.
+ * True when gcloud should be used: installed, signed in, and that account can read GCP_PROJECT_ID's IAM policy.
  * If gcloud is signed in as an account without access to the project, it is not used at all
  * (otherwise every check would fail and look like "account doesn't exist").
  */
@@ -31,9 +31,13 @@ export function gcloudAvailable(): boolean {
         reason = 'not signed in (gcloud auth login)';
       } else {
         try {
-          run(['projects', 'describe', cfg.projectId, '--format=value(projectId)']);
+          // Reading the IAM policy is what the checks need; seeing the project alone is not enough
+          // (e.g. gcloud signed in as another service account of the same project).
+          run(['projects', 'get-iam-policy', cfg.projectId, '--format=value(etag)']);
         } catch (e) {
-          reason = `signed in as ${account}, which cannot access project ${cfg.projectId}`;
+          reason = /PERMISSION|permission/.test(errText(e))
+            ? `signed in as ${account}, which cannot read the IAM policy of project ${cfg.projectId}`
+            : `signed in as ${account}, which cannot access project ${cfg.projectId}`;
         }
       }
     } catch {

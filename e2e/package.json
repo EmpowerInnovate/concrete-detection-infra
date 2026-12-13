@@ -9,7 +9,7 @@
     "gcp:cluster:destroy": "CLUSTER=1 CLUSTER_ACTION=destroy playwright test --project=cluster",
     "gcp:credentials:destroy": "GCP_SA_DESTROY=1 playwright test --project=gcp-sa-destroy",
     "gcp:auth": "FORCE_AUTH=1 playwright test --project=setup",
-    "gcp:codegen": "playwright codegen --channel=chrome --load-storage=.auth/gcp-user.json https://console.cloud.google.com/iam-admin/serviceaccounts",
+    "gcp:codegen": "playwright codegen --channel=chrome --load-storage=.auth/$(cat .profile)/gcp-user.json https://console.cloud.google.com/iam-admin/serviceaccounts",
     "do:all": "DO_ONLY=1 DO=1 DO_CLUSTER=1 DO_FULL_FLOW=1 playwright test --project=do-cluster",
     "do:credentials": "DO_ONLY=1 DO=1 playwright test --project=do-console",
     "do:cluster": "DO_ONLY=1 DO_CLUSTER=1 playwright test --project=do-cluster",
@@ -28,6 +28,7 @@
     "aws:cluster:destroy": "AWS_ONLY=1 AWS_CLUSTER=1 CLUSTER_ACTION=destroy playwright test --project=aws-cluster",
     "aws:credentials:destroy": "AWS_ONLY=1 AWS=1 AWS_DESTROY=1 playwright test --project=aws-destroy",
     "aws:auth": "AWS_ONLY=1 AWS=1 FORCE_AUTH=1 playwright test --project=setup",
+    "use": "node scripts/use-profile.mjs",
     "report": "playwright show-report",
     "typecheck": "tsc --noEmit"
   },

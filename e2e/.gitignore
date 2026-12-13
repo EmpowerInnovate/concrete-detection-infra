@@ -1,5 +1,7 @@
 node_modules/
 .env
+# Active account profile (npm run use <name>)
+.profile
 # Per-profile settings (.env.<profile>) - never commit; the template stays
 .env.*
 !.env.example
