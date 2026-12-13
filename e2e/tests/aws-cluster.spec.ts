@@ -1,10 +1,10 @@
 import { test, expect } from '@playwright/test';
-import { awsCfg, clusterCfg, githubCfg } from '../lib/config';
+import { awsCfg, clusterCfg, githubCfg, clusterWorkflowFile } from '../lib/config';
 import { GitHubActions } from '../lib/github';
 import { expectValidCredentials, loadCredentials } from '../lib/aws';
 
 /**
- * Actions -> "Deploy Kubernetes Cluster" -> Run workflow with provider = aws and the deployer access key
+ * Actions -> "Deploy AWS (EKS) Cluster" (deploy-aws-cluster.yaml) -> Run workflow with the deployer access key
  * from aws-credentials.spec.ts. Then follows the run until the EKS cluster is created (or destroyed with
  * CLUSTER_ACTION=destroy). The state bucket and lock table come from aws:credentials.
  *
@@ -28,10 +28,9 @@ test(`${awsCfg.action} EKS cluster "${awsCfg.clusterName}" with the deploy pipel
   const gh = new GitHubActions(page, githubCfg.repo);
   let runUrl = '';
 
-  await test.step(`Start ${clusterCfg.workflowFile} (provider aws) in ${githubCfg.repo}`, async () => {
-    // Input ids from .github/workflows/deploy-kubernetes-cluster.yaml
+  await test.step(`Start ${clusterWorkflowFile('aws')} in ${githubCfg.repo}`, async () => {
+    // Input ids from .github/workflows/deploy-aws-cluster.yaml
     const inputs: Record<string, string> = {
-      provider: 'aws',
       action: awsCfg.action,
       cluster_name: awsCfg.clusterName,
       aws_access_key_id: creds.accessKeyId!,
@@ -39,8 +38,8 @@ test(`${awsCfg.action} EKS cluster "${awsCfg.clusterName}" with the deploy pipel
       aws_region: region,
       aws_state_bucket: creds.stateBucket!,
     };
-    console.log(`Starting ${clusterCfg.workflowFile}:`);
-    runUrl = await gh.startWorkflow(clusterCfg.workflowFile, inputs, ['aws_secret_access_key'], {
+    console.log(`Starting ${clusterWorkflowFile('aws')}:`);
+    runUrl = await gh.startWorkflow(clusterWorkflowFile('aws'), inputs, ['aws_secret_access_key'], {
       manual: githubCfg.manualForm,
       manualWaitMs: githubCfg.manualWaitMs,
       notes: [`Access key of "${creds.userName}" is saved in ${awsCfg.credentialsFile}`],

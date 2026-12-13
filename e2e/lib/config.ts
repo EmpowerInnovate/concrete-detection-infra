@@ -37,38 +37,38 @@ export const REQUIRED_ROLES = [
 ] as const;
 
 const runId = process.env.E2E_RUN_ID ?? Date.now().toString(36);
-/** DigitalOcean-only runs (npm run do:*) don't need any GCP settings. */
-export const doOnly = process.env.DO_ONLY === '1';
+/** DigitalOcean-only runs (npm run digitalocean:*) don't need any GCP settings. */
+export const doOnly = process.env.DIGITALOCEAN_ONLY === '1';
 /** Azure-only runs (npm run azure:*) don't need any GCP settings either. */
-export const azOnly = process.env.AZ_ONLY === '1';
+export const azOnly = process.env.AZURE_ONLY === '1';
 /** True for runs that never touch GCP (no GCP_PROJECT_ID, no Google sign-in). */
 export const awsOnly = process.env.AWS_ONLY === '1';
 export const gcpNotNeeded = doOnly || azOnly || awsOnly;
 const projectId = gcpNotNeeded ? process.env.GCP_PROJECT_ID?.trim() || 'not-used' : required('GCP_PROJECT_ID');
 // SA IDs must be 6-30 chars: lowercase letters, digits and hyphens, starting with a letter.
-const explicitSaId = process.env.SA_ID?.trim();
-const saId = explicitSaId || `e2e-sa-${runId}`;
+const explicitSaId = process.env.GCP_SERVICE_ACCOUNT_ID?.trim();
+const serviceAccountId = explicitSaId || `e2e-sa-${runId}`;
 
 export const cfg = {
   projectId,
-  saId,
-  /** True when SA_ID is set: this is a real account you want to keep, not a throw-away one. */
+  serviceAccountId,
+  /** True when GCP_SERVICE_ACCOUNT_ID is set: this is a real account you want to keep, not a throw-away one. */
   isRealAccount: !!explicitSaId,
-  saDisplayName: process.env.SA_DISPLAY_NAME?.trim() || saId,
-  saDescription: process.env.SA_DESCRIPTION?.trim() || 'Created by Playwright e2e test',
-  saEmail: `${saId}@${projectId}.iam.gserviceaccount.com`,
+  serviceAccountDisplayName: process.env.GCP_SERVICE_ACCOUNT_DISPLAY_NAME?.trim() || serviceAccountId,
+  serviceAccountDescription: process.env.GCP_SERVICE_ACCOUNT_DESCRIPTION?.trim() || 'Created by Playwright e2e test',
+  serviceAccountEmail: `${serviceAccountId}@${projectId}.iam.gserviceaccount.com`,
   /**
    * Delete the account after the run. Defaults to true only for throw-away accounts.
    * Even when true, an account that existed before the run is never deleted.
    */
-  cleanup: flag('CLEANUP', !explicitSaId),
+  cleanup: flag('GCP_CLEANUP', !explicitSaId),
   /** Always create a new key, even if a still-active key is already available. */
-  newKey: flag('NEW_KEY', true),
+  newKey: flag('GCP_NEW_KEY', true),
   /** After a new key works, delete the older keys this test created for the account (never others). */
-  deleteOldKeys: flag('DELETE_OLD_KEYS', true),
-  /** A key you already have for SA_ID (e.g. ~/Downloads/key.json), used instead of creating one. */
-  saKeyFile: expandHome(process.env.SA_KEY_FILE),
-  verifyWithGcloud: (process.env.VERIFY_WITH_GCLOUD ?? 'auto').toLowerCase(),
+  deleteOldKeys: flag('GCP_DELETE_OLD_KEYS', true),
+  /** A key you already have for GCP_SERVICE_ACCOUNT_ID (e.g. ~/Downloads/key.json), used instead of creating one. */
+  serviceAccountKeyFile: expandHome(process.env.GCP_SERVICE_ACCOUNT_KEY_FILE),
+  verifyWithGcloud: (process.env.GCP_VERIFY_WITH_GCLOUD ?? 'auto').toLowerCase(),
   outputDir: OUTPUT_DIR,
   /** Headed by default so you can see the browser and sign in when asked. */
   headless: flag('HEADLESS', false),
@@ -79,7 +79,7 @@ export const cfg = {
   requiredApis: (process.env.GCP_REQUIRED_APIS?.trim() || 'iam.googleapis.com,cloudresourcemanager.googleapis.com,serviceusage.googleapis.com,compute.googleapis.com,container.googleapis.com,containerregistry.googleapis.com,storage.googleapis.com,dns.googleapis.com')
     .split(',').map((a) => a.trim()).filter(Boolean),
   /** Create the Terraform state bucket (GCP_BACKEND_BUCKET) if it doesn't exist (npm run gcp:credentials). */
-  createBackendBucket: flag('CREATE_BACKEND_BUCKET', true),
+  createBackendBucket: flag('GCP_CREATE_BACKEND_BUCKET', true),
   /** Location for a new state bucket: a region (us-central1) or multi-region (US). */
   bucketLocation: process.env.GCP_BUCKET_LOCATION?.trim() || 'us-central1',
 };
@@ -113,7 +113,7 @@ const backendBucket =
 
 export const githubCfg = {
   /** GitHub sign-in is only needed when a pipeline runs. */
-  needed: process.env.CLUSTER === '1' || process.env.DO_CLUSTER === '1' || process.env.AZ_CLUSTER === '1' || process.env.AWS_CLUSTER === '1',
+  needed: process.env.GCP_CLUSTER === '1' || process.env.DIGITALOCEAN_CLUSTER === '1' || process.env.AZURE_CLUSTER === '1' || process.env.AWS_CLUSTER === '1',
   repo: process.env.GITHUB_REPO?.trim() || 'EmpowerInnovate/concrete-detection-infra',
   /**
    * manual (default): the test opens the "Run workflow" form, pre-fills it, and waits for YOU to
@@ -126,13 +126,21 @@ export const githubCfg = {
   backendBucket,
 };
 
-/** Settings for tests/gke-cluster-pipeline.spec.ts. Only read when that test runs. */
+/**
+ * The cluster pipeline of each cloud: one workflow per cloud in .github/workflows/. Override with
+ * GCP_ / DIGITALOCEAN_ / AZURE_ / AWS_CLUSTER_WORKFLOW_FILE in that cloud's settings file.
+ */
+export function clusterWorkflowFile(cloud: 'gcp' | 'digitalocean' | 'azure' | 'aws'): string {
+  return process.env[`${cloud.toUpperCase()}_CLUSTER_WORKFLOW_FILE`]?.trim() || `deploy-${cloud}-cluster.yaml`;
+}
+
+/** Settings for tests/gcp-cluster.spec.ts. Only read when that test runs. */
 export const clusterCfg = {
   /** Set by `npm run gcp:cluster` / `npm run gcp:all`; without it the cluster test is skipped. */
-  enabled: process.env.CLUSTER === '1',
-  workflowFile: process.env.CLUSTER_WORKFLOW_FILE?.trim() || 'deploy-kubernetes-cluster.yaml',
+  enabled: process.env.GCP_CLUSTER === '1',
+  workflowFile: clusterWorkflowFile('gcp'),
   action: process.env.CLUSTER_ACTION?.trim() || 'apply',
-  clusterName: process.env.CLUSTER_NAME?.trim() || 'crack-detection-cluster',
+  clusterName: process.env.GCP_CLUSTER_NAME?.trim() || 'crack-detection-cluster',
   zone: process.env.GCP_CLUSTER_ZONE?.trim() || 'us-central1-a',
   /** Wait for the run to finish and fail the test unless it succeeds. */
   waitForRun: flag('WAIT_FOR_CLUSTER', true),
@@ -160,70 +168,70 @@ export function choiceInputs(): Record<string, string> {
 // ---------------------------------------------------------------- DigitalOcean
 
 /**
- * Settings for the DigitalOcean flow (tests/do-*.spec.ts):
- *   API token + Spaces access key in the DigitalOcean control panel -> "Deploy Kubernetes Cluster"
- *   with provider = digitalocean.
+ * Settings for the DigitalOcean flow (tests/digitalocean-*.spec.ts):
+ *   API token + Spaces access key in the DigitalOcean control panel -> "Deploy DigitalOcean (DOKS) Cluster"
+ *   (deploy-digitalocean-cluster.yaml).
  */
-export const doCfg = {
+export const digitaloceanCfg = {
   /** DigitalOcean sign-in is only needed when the token or Spaces key has to be created. */
-  needed: process.env.DO === '1',
-  /** Set by npm run do:all / do:cluster / do:cluster:destroy. */
-  clusterEnabled: process.env.DO_CLUSTER === '1',
+  needed: process.env.DIGITALOCEAN === '1',
+  /** Set by npm run digitalocean:all / digitalocean:cluster / digitalocean:cluster:destroy. */
+  clusterEnabled: process.env.DIGITALOCEAN_CLUSTER === '1',
   action: process.env.CLUSTER_ACTION?.trim() || 'apply',
-  clusterName: process.env.DO_CLUSTER_NAME?.trim() || 'crack-detection-cluster',
+  clusterName: process.env.DIGITALOCEAN_CLUSTER_NAME?.trim() || 'crack-detection-cluster',
   /** nyc3/sfo3 often have no DOKS capacity; the pipeline falls back to other regions by itself. */
-  region: process.env.DO_REGION?.trim() || 'nyc1',
-  tokenName: process.env.DO_TOKEN_NAME?.trim() || 'Playwright_DO_TOKEN',
+  region: process.env.DIGITALOCEAN_REGION?.trim() || 'nyc1',
+  tokenName: process.env.DIGITALOCEAN_TOKEN_NAME?.trim() || 'Playwright_DO_TOKEN',
   /** As offered in the control panel: 30 days | 60 days | 90 days | 1 year | No expiry */
-  tokenExpiry: process.env.DO_TOKEN_EXPIRY?.trim() || '90 days',
-  spacesKeyName: process.env.DO_SPACES_KEY_NAME?.trim() || 'crack-detection-terraform',
+  tokenExpiry: process.env.DIGITALOCEAN_TOKEN_EXPIRY?.trim() || '90 days',
+  spacesKeyName: process.env.DIGITALOCEAN_SPACES_KEY_NAME?.trim() || 'crack-detection-terraform',
   /** Always create a new token / Spaces key, even if the saved ones still work. */
-  newCredentials: flag('DO_NEW_CREDENTIALS', false),
+  newCredentials: flag('DIGITALOCEAN_NEW_CREDENTIALS', false),
   /** Saved token + Spaces key (gitignored with output/). */
-  credentialsFile: path.join(OUTPUT_DIR, 'do-credentials.json'),
+  credentialsFile: path.join(OUTPUT_DIR, 'digitalocean-credentials.json'),
   waitForRun: flag('WAIT_FOR_CLUSTER', true),
   timeoutMs: Number(process.env.CLUSTER_TIMEOUT_MIN || 45) * 60_000,
   /** How long to wait for you, if the control panel needs a hand (minutes). */
-  manualWaitMs: Number(process.env.DO_MANUAL_WAIT_MIN || 10) * 60_000,
+  manualWaitMs: Number(process.env.DIGITALOCEAN_MANUAL_WAIT_MIN || 10) * 60_000,
 };
 
 // ---------------------------------------------------------------- Azure (AKS)
 
 /**
- * Settings for the Azure flow (tests/az-*.spec.ts):
+ * Settings for the Azure flow (tests/azure-*.spec.ts):
  *   Azure Portal: service principal (app registration) + client secret + Contributor and
- *   User Access Administrator on the subscription -> "Deploy Kubernetes Cluster" with provider = azure.
+ *   User Access Administrator on the subscription -> "Deploy Azure (AKS) Cluster" (deploy-azure-cluster.yaml).
  */
-export const azCfg = {
+export const azureCfg = {
   /** Portal sign-in is only needed when something has to be created or assigned. */
-  needed: process.env.AZ === '1',
+  needed: process.env.AZURE === '1',
   /** Set by npm run azure:all / azure:cluster / azure:cluster:destroy. */
-  clusterEnabled: process.env.AZ_CLUSTER === '1',
+  clusterEnabled: process.env.AZURE_CLUSTER === '1',
   action: process.env.CLUSTER_ACTION?.trim() || 'apply',
   /** Required for the Azure commands. Azure Portal -> Subscriptions -> Subscription ID. */
-  subscriptionId: process.env.AZ_SUBSCRIPTION_ID?.trim() || '',
+  subscriptionId: process.env.AZURE_SUBSCRIPTION_ID?.trim() || '',
   /** Found automatically from the subscription when left empty. */
-  tenantId: process.env.AZ_TENANT_ID?.trim() || '',
+  tenantId: process.env.AZURE_TENANT_ID?.trim() || '',
   /** Name of the app registration / service principal (created only if missing). */
-  appName: process.env.AZ_SP_NAME?.trim() || 'crack-detection-aks-sp',
+  appName: process.env.AZURE_SERVICE_PRINCIPAL_NAME?.trim() || 'crack-detection-aks-sp',
   /** As offered in the Portal: 90 days (3 months) | 180 days (6 months) | 365 days (12 months) | 545 days (18 months) | 730 days (24 months) */
-  secretExpiry: process.env.AZ_SECRET_EXPIRY?.trim() || '180 days',
-  clusterName: process.env.AZ_CLUSTER_NAME?.trim() || 'crack-detection-cluster',
-  location: process.env.AZ_LOCATION?.trim() || 'eastus',
+  secretExpiry: process.env.AZURE_SECRET_EXPIRY?.trim() || '180 days',
+  clusterName: process.env.AZURE_CLUSTER_NAME?.trim() || 'crack-detection-cluster',
+  location: process.env.AZURE_LOCATION?.trim() || 'eastus',
   /** Resource group for the AKS cluster. Empty = the pipeline creates "<cluster_name>-rg". */
-  resourceGroup: process.env.AZ_RESOURCE_GROUP?.trim() || '',
+  resourceGroup: process.env.AZURE_RESOURCE_GROUP?.trim() || '',
   /** Terraform state storage account (3-24 lowercase letters/digits, globally unique). azure:credentials
    *  creates it (with its resource group and tfstate container) if missing. Empty = derived from the subscription. */
-  storageAccount: process.env.AZ_STORAGE_ACCOUNT?.trim() || '',
+  storageAccount: process.env.AZURE_STORAGE_ACCOUNT?.trim() || '',
   /** Resource group for the state storage account (used only when the account is created). */
-  stateResourceGroup: process.env.AZ_STATE_RESOURCE_GROUP?.trim() || 'crack-detection-tfstate-rg',
+  stateResourceGroup: process.env.AZURE_STATE_RESOURCE_GROUP?.trim() || 'crack-detection-tfstate-rg',
   /** Always create a new client secret, even if the saved one still works. */
-  newSecret: flag('AZ_NEW_SECRET', false),
+  newSecret: flag('AZURE_NEW_SECRET', false),
   credentialsFile: path.join(OUTPUT_DIR, 'azure-credentials.json'),
   waitForRun: flag('WAIT_FOR_CLUSTER', true),
   timeoutMs: Number(process.env.CLUSTER_TIMEOUT_MIN || 45) * 60_000,
   /** How long to wait for you if the Portal needs a hand (minutes). */
-  manualWaitMs: Number(process.env.AZ_MANUAL_WAIT_MIN || 10) * 60_000,
+  manualWaitMs: Number(process.env.AZURE_MANUAL_WAIT_MIN || 10) * 60_000,
 };
 
 // ---------------------------------------------------------------- AWS (EKS)

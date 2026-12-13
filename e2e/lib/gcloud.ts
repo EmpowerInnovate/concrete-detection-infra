@@ -46,7 +46,7 @@ export function gcloudAvailable(): boolean {
     cachedAvailable = !reason;
     console.log(cachedAvailable ? `gcloud: used for extra checks.` : `gcloud: not used - ${reason}. Checking in the Console UI only.`);
     if (!cachedAvailable && cfg.verifyWithGcloud === 'true') {
-      throw new Error(`VERIFY_WITH_GCLOUD=true but gcloud is ${reason}.`);
+      throw new Error(`GCP_VERIFY_WITH_GCLOUD=true but gcloud is ${reason}.`);
     }
   }
   return cachedAvailable;

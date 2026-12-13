@@ -1,0 +1,326 @@
+name: Deploy AWS (EKS) Cluster
+
+# ===========================================================
+# Creates (action = apply) or deletes (action = destroy) the AWS (EKS) cluster
+# with the Terraform in ./aws-cluster.
+# Inputs: the deployer IAM user's access key + secret, region and state bucket.
+# Filled in by the e2e tests: cd e2e && npm run aws:all (or aws:cluster).
+# One pipeline per cloud: deploy-gcp-cluster.yaml, deploy-digitalocean-cluster.yaml,
+# deploy-azure-cluster.yaml, deploy-aws-cluster.yaml.
+# ===========================================================
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "Apply = create cluster | Destroy = delete cluster"
+        required: true
+        default: "apply"
+        type: choice
+        options:
+          - apply
+          - destroy
+
+      cluster_name:
+        description: "Cluster name (EKS)"
+        required: false
+        default: "crack-detection-cluster"
+        type: string
+
+      aws_access_key_id:
+        description: "[AWS] Deployer IAM user Access Key ID"
+        required: false
+        type: string
+
+      aws_secret_access_key:
+        description: "[AWS] Deployer IAM user Secret Access Key"
+        required: false
+        type: string
+
+      aws_region:
+        description: "[AWS] Region for the EKS cluster  e.g. us-east-1"
+        required: false
+        default: "us-east-1"
+        type: string
+
+      aws_state_bucket:
+        description: "[AWS] S3 bucket name for Terraform backend"
+        required: false
+        default: "crack-detection-tfstate"
+        type: string
+
+jobs:
+  provision-cluster:
+    name: Provision AWS (EKS) Cluster
+    runs-on: ubuntu-latest
+    env:
+      # registry.terraform.io sometimes answers slowly ("Client.Timeout exceeded while awaiting headers"
+      # in terraform init): wait longer than the default 10 s and retry it more often.
+      TF_REGISTRY_CLIENT_TIMEOUT: "60"
+      TF_REGISTRY_DISCOVERY_RETRY: "5"
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Print input parameters
+        run: |
+          echo "================================================"
+          echo "  Pipeline Input Parameters (AWS (EKS))"
+          echo "================================================"
+          echo "  action                  : ${{ github.event.inputs.action }}"
+          echo "  cluster_name            : ${{ github.event.inputs.cluster_name }}"
+          echo "  aws_access_key_id       : ${{ github.event.inputs.aws_access_key_id != '' && 'provided' || 'NOT provided' }}"
+          echo "  aws_secret_access_key   : ${{ github.event.inputs.aws_secret_access_key != '' && 'provided' || 'NOT provided' }}"
+          echo "  aws_region              : ${{ github.event.inputs.aws_region }}"
+          echo "  aws_state_bucket        : ${{ github.event.inputs.aws_state_bucket }}"
+          echo "================================================"
+
+      - name: Print Account & Target Info (AWS)
+        run: |
+          echo "======================================================"
+          echo " AWS Region:                 ${{ github.event.inputs.aws_region }}"
+          echo " Cluster Name:               ${{ github.event.inputs.cluster_name }}"
+          echo " S3 Bucket (State):          ${{ github.event.inputs.aws_state_bucket }}"
+          echo " DynamoDB Lock Table:        crack-detection-tflock"
+          echo "======================================================"
+
+      - name: Validate required inputs
+        run: |
+          [[ -z "${{ github.event.inputs.aws_access_key_id }}" ]]     && echo "ERROR: aws_access_key_id is required" && exit 1
+          [[ -z "${{ github.event.inputs.aws_secret_access_key }}" ]] && echo "ERROR: aws_secret_access_key is required" && exit 1
+          [[ -z "${{ github.event.inputs.aws_region }}" ]]       && echo "ERROR: aws_region is required" && exit 1
+          [[ -z "${{ github.event.inputs.aws_state_bucket }}" ]] && echo "ERROR: aws_state_bucket is required" && exit 1
+          echo "AWS inputs validated."
+
+      - name: Set working directory
+        id: setdir
+        run: |
+          echo "dir=./aws-cluster" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.7.0
+
+      # registry.terraform.io sometimes times out or answers 502/503 for a few minutes. tf-init runs
+      # `terraform init` and, only for such registry/network errors, waits and tries again (4 tries,
+      # 30/60/90 s apart). Any other init error fails at once, as before.
+      - name: Install tf-init (terraform init with retries)
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          cat > "$HOME/.local/bin/tf-init" <<'EOS'
+          #!/usr/bin/env bash
+          set -o pipefail
+          log=$(mktemp)
+          for i in 1 2 3 4; do
+            terraform init "$@" 2>&1 | tee "$log"
+            code=$?
+            if [ "$code" -eq 0 ]; then rm -f "$log"; exit 0; fi
+            if [ "$i" -lt 4 ] && grep -Eqi 'registry\.terraform\.io|releases\.hashicorp\.com|Bad Gateway|Service Unavailable|Gateway Time-?out|Client\.Timeout|TLS handshake timeout|connection reset|i/o timeout' "$log"; then
+              echo "::warning::terraform init: the Terraform registry did not answer (try $i of 4) - retrying in $((i * 30)) s..."
+              sleep $((i * 30))
+              continue
+            fi
+            rm -f "$log"; exit "$code"
+          done
+          EOS
+          chmod +x "$HOME/.local/bin/tf-init"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      # ==== AWS Auth ====
+      - name: Authenticate to AWS
+        env:
+          ACCESS_KEY_ID: ${{ github.event.inputs.aws_access_key_id }}
+          SECRET_ACCESS_KEY: ${{ github.event.inputs.aws_secret_access_key }}
+          REGION: ${{ github.event.inputs.aws_region }}
+        run: |
+          echo "::add-mask::$SECRET_ACCESS_KEY"
+          echo "AWS_ACCESS_KEY_ID=$ACCESS_KEY_ID" >> $GITHUB_ENV
+          echo "AWS_SECRET_ACCESS_KEY=$SECRET_ACCESS_KEY" >> $GITHUB_ENV
+          echo "AWS_REGION=$REGION" >> $GITHUB_ENV
+
+          export AWS_ACCESS_KEY_ID="$ACCESS_KEY_ID" AWS_SECRET_ACCESS_KEY="$SECRET_ACCESS_KEY" AWS_REGION="$REGION"
+          CALLER_ARN=$(aws sts get-caller-identity --query Arn --output text)
+          echo "AWS CLI authenticated as: $CALLER_ARN"
+
+      - name: Terraform Init (AWS)
+        run: |
+          CLUSTER_NAME="${{ github.event.inputs.cluster_name }}"
+          if [ -z "$CLUSTER_NAME" ]; then
+            CLUSTER_NAME="crack-detection-cluster"
+          fi
+          BUCKET="${{ github.event.inputs.aws_state_bucket }}"
+          LOCK_TABLE="crack-detection-tflock"
+          REGION="${{ github.event.inputs.aws_region }}"
+
+          # Ensure the backend S3 bucket exists
+          if ! aws s3api head-bucket --bucket "$BUCKET" &>/dev/null; then
+            echo "S3 bucket '$BUCKET' does not exist. Creating in $REGION..."
+            if [ "$REGION" = "us-east-1" ]; then
+              aws s3api create-bucket --bucket "$BUCKET" --region "$REGION"
+            else
+              aws s3api create-bucket --bucket "$BUCKET" --region "$REGION" \
+                --create-bucket-configuration LocationConstraint="$REGION"
+            fi
+            aws s3api put-bucket-versioning --bucket "$BUCKET" --versioning-configuration Status=Enabled
+            aws s3api put-public-access-block --bucket "$BUCKET" \
+              --public-access-block-configuration BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true
+          fi
+          BUCKET_REGION=$(aws s3api get-bucket-location --bucket "$BUCKET" --query LocationConstraint --output text)
+          if [ "$BUCKET_REGION" = "None" ] || [ -z "$BUCKET_REGION" ]; then
+            BUCKET_REGION="us-east-1"
+          fi
+
+          # Ensure the DynamoDB lock table exists (in the bucket's region)
+          if ! aws dynamodb describe-table --table-name "$LOCK_TABLE" --region "$BUCKET_REGION" &>/dev/null; then
+            echo "DynamoDB table '$LOCK_TABLE' does not exist. Creating in $BUCKET_REGION..."
+            aws dynamodb create-table \
+              --table-name "$LOCK_TABLE" \
+              --attribute-definitions AttributeName=LockID,AttributeType=S \
+              --key-schema AttributeName=LockID,KeyType=HASH \
+              --billing-mode PAY_PER_REQUEST \
+              --region "$BUCKET_REGION" >/dev/null
+            aws dynamodb wait table-exists --table-name "$LOCK_TABLE" --region "$BUCKET_REGION"
+          fi
+
+          echo "Initializing Terraform S3 backend:"
+          echo "  bucket         = $BUCKET"
+          echo "  region         = $BUCKET_REGION"
+          echo "  dynamodb_table = $LOCK_TABLE"
+          echo "  key            = eks/${CLUSTER_NAME}.tfstate"
+
+          tf-init -input=false \
+            -backend-config="bucket=$BUCKET" \
+            -backend-config="region=$BUCKET_REGION" \
+            -backend-config="dynamodb_table=$LOCK_TABLE" \
+            -backend-config="encrypt=true" \
+            -backend-config="key=eks/${CLUSTER_NAME}.tfstate"
+        working-directory: ${{ steps.setdir.outputs.dir }}
+
+      # ==== Terraform Plan / Apply / Destroy ====
+      - name: Terraform Validate
+        run: terraform validate
+        working-directory: ${{ steps.setdir.outputs.dir }}
+
+      - name: Terraform Plan
+        run: |
+          export TF_VAR_cluster_name="${{ github.event.inputs.cluster_name }}"
+          export TF_VAR_region="${{ github.event.inputs.aws_region }}"
+
+          if [[ "${{ github.event.inputs.action }}" == "apply" ]]; then
+            terraform plan -out=tfplan
+          else
+            terraform plan -destroy -out=tfplan
+          fi
+
+        working-directory: ${{ steps.setdir.outputs.dir }}
+      - name: Terraform Apply
+        if: ${{ github.event.inputs.action == 'apply' }}
+        run: |
+          export TF_VAR_cluster_name="${{ github.event.inputs.cluster_name }}"
+          export TF_VAR_region="${{ github.event.inputs.aws_region }}"
+
+          terraform apply -auto-approve tfplan
+
+        working-directory: ${{ steps.setdir.outputs.dir }}
+      # ==== Pre-destroy: clean up AWS ELBs and EBS volumes created by Kubernetes ====
+      - name: EKS Pre-Destroy Cleanup (AWS)
+        if: ${{ github.event.inputs.action == 'destroy' }}
+        run: |
+          CLUSTER_NAME="${{ github.event.inputs.cluster_name }}"
+          REGION="${{ github.event.inputs.aws_region }}"
+
+          echo "Connecting to EKS cluster $CLUSTER_NAME in $REGION..."
+          aws eks update-kubeconfig --region "$REGION" --name "$CLUSTER_NAME" || true
+
+          echo "Uninstalling helm charts and deleting ingresses/services/PVCs to release ELBs and EBS volumes..."
+          helm list -A -q | xargs -I {} helm uninstall {} || true
+          kubectl delete ingress --all --all-namespaces || true
+          kubectl delete svc --all --all-namespaces --field-selector metadata.name!=kubernetes || true
+          kubectl delete pvc --all --all-namespaces --wait=false || true
+
+          echo "⏳ Waiting 60s for AWS Load Balancers and EBS volumes to be cleanly released (otherwise VPC deletion fails)..."
+          sleep 60
+
+          # The kubectl cleanup above is best effort (cluster unreachable, controller slow, earlier
+          # partial destroy). Load balancers, their ENIs/public IPs and k8s-* security groups are not
+          # in Terraform state and block subnet/IGW deletion with DependencyViolation, so remove
+          # whatever is still left in the cluster VPC directly via the AWS API.
+          CLUSTER_NAME="${CLUSTER_NAME:-crack-detection-cluster}"
+          export AWS_DEFAULT_REGION="$REGION"
+          VPC_ID=$(aws ec2 describe-vpcs --filters "Name=tag:Name,Values=${CLUSTER_NAME}-vpc" \
+            --query 'Vpcs[0].VpcId' --output text 2>/dev/null || true)
+          if [[ -z "$VPC_ID" || "$VPC_ID" == "None" ]]; then
+            echo "VPC '${CLUSTER_NAME}-vpc' not found - nothing left to clean up."
+            exit 0
+          fi
+          echo "Cleaning up Kubernetes-created resources in $VPC_ID..."
+
+          for ARN in $(aws elbv2 describe-load-balancers --query "LoadBalancers[?VpcId=='$VPC_ID'].LoadBalancerArn" --output text); do
+            echo "Deleting load balancer $ARN"
+            aws elbv2 delete-load-balancer --load-balancer-arn "$ARN" || true
+          done
+          for NAME in $(aws elb describe-load-balancers --query "LoadBalancerDescriptions[?VPCId=='$VPC_ID'].LoadBalancerName" --output text); do
+            echo "Deleting classic load balancer $NAME"
+            aws elb delete-load-balancer --load-balancer-name "$NAME" || true
+          done
+          for TG in $(aws elbv2 describe-target-groups --query "TargetGroups[?VpcId=='$VPC_ID'].TargetGroupArn" --output text); do
+            aws elbv2 delete-target-group --target-group-arn "$TG" || true
+          done
+
+          # Load balancer ENIs (and their public IPs) disappear asynchronously.
+          for i in $(seq 1 30); do
+            LB_ENIS=$(aws ec2 describe-network-interfaces --filters "Name=vpc-id,Values=$VPC_ID" \
+              --query "NetworkInterfaces[?starts_with(Description, 'ELB ')].NetworkInterfaceId" --output text || true)
+            [[ -z "$LB_ENIS" ]] && break
+            echo "Waiting for load balancer network interfaces to be released ($i/30): $LB_ENIS"
+            sleep 10
+          done
+
+          for ENI in $(aws ec2 describe-network-interfaces --filters "Name=vpc-id,Values=$VPC_ID" "Name=status,Values=available" \
+              --query 'NetworkInterfaces[].NetworkInterfaceId' --output text); do
+            echo "Deleting detached network interface $ENI"
+            aws ec2 delete-network-interface --network-interface-id "$ENI" || true
+          done
+
+          # Security groups created by Kubernetes for load balancers (k8s-elb-*, k8s-*): first drop rules
+          # in other groups that reference them, then delete them.
+          ALL_SGS=$(aws ec2 describe-security-groups --filters "Name=vpc-id,Values=$VPC_ID" --query 'SecurityGroups[].GroupId' --output text || true)
+          for SG in $(aws ec2 describe-security-groups --filters "Name=vpc-id,Values=$VPC_ID" \
+              --query "SecurityGroups[?starts_with(GroupName, 'k8s-')].GroupId" --output text); do
+            for OTHER in $ALL_SGS; do
+              RULES=$(aws ec2 describe-security-group-rules --filters "Name=group-id,Values=$OTHER" \
+                --query "SecurityGroupRules[?ReferencedGroupInfo.GroupId=='$SG' && !IsEgress].SecurityGroupRuleId" --output text || true)
+              [[ -n "$RULES" ]] && aws ec2 revoke-security-group-ingress --group-id "$OTHER" --security-group-rule-ids $RULES >/dev/null || true
+            done
+            echo "Deleting Kubernetes security group $SG"
+            aws ec2 delete-security-group --group-id "$SG" || true
+          done
+
+      # ==== Run Terraform destroy (plan was already created above) ====
+      - name: Terraform Destroy
+        if: ${{ github.event.inputs.action == 'destroy' }}
+        run: |
+          export TF_VAR_cluster_name="${{ github.event.inputs.cluster_name }}"
+          export TF_VAR_region="${{ github.event.inputs.aws_region }}"
+          terraform apply -auto-approve tfplan
+
+        working-directory: ${{ steps.setdir.outputs.dir }}
+      # ==== Post-apply: print connect command (AWS) ====
+      - name: Output EKS cluster connect command
+        if: ${{ github.event.inputs.action == 'apply' }}
+        run: |
+          echo "============================================"
+          echo "  EKS Cluster Connect Command"
+          echo "============================================"
+          echo "aws eks update-kubeconfig --region ${{ github.event.inputs.aws_region }} --name ${{ github.event.inputs.cluster_name }}"
+          echo "kubectl get nodes"
+          echo "============================================"
+
+      - name: Cleanup
+        if: always()
+        run: |
+          rm -f tfplan
+          rm -f $HOME/gcp-key.json
+        working-directory: ${{ steps.setdir.outputs.dir }}

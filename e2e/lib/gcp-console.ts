@@ -4,9 +4,9 @@ import { waitForGoogleSignIn } from './signin';
 
 /**
  * How long to wait for a Console page to finish loading. The Console often shows only a
- * spinner for a minute or more, so this is generous. Override with PAGE_LOAD_TIMEOUT_SEC.
+ * spinner for a minute or more, so this is generous. Override with GCP_PAGE_LOAD_TIMEOUT_SEC.
  */
-const PAGE_LOAD = Number(process.env.PAGE_LOAD_TIMEOUT_SEC || 180) * 1_000;
+const PAGE_LOAD = Number(process.env.GCP_PAGE_LOAD_TIMEOUT_SEC || 180) * 1_000;
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -428,7 +428,7 @@ export class GcpConsole {
     if (result === 'limit') {
       throw new Error(
         'This service account already has the maximum of 10 keys. Delete old keys on its Keys tab, ' +
-          'or point SA_KEY_FILE at a key you already have.',
+          'or point GCP_SERVICE_ACCOUNT_KEY_FILE at a key you already have.',
       );
     }
     await result.saveAs(savePath);

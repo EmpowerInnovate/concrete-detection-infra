@@ -4,7 +4,7 @@ This repository contains the Infrastructure-as-Code (IaC) workflows and Terrafor
 
 For a detailed visual mapping of the IAM role hierarchy and architecture for GCP, refer to the [Service Account Architecture Diagram](service_account_architecture_diagram.md).
 
-> **Automated (Playwright):** [`e2e/`](e2e/README.md) does the manual GCP Console, DigitalOcean, Azure Portal and AWS Console steps (service account, roles, key; API token, Spaces key; service principal, secret, roles; IAM user, policies, access key) in a real browser, then starts **Deploy Kubernetes Cluster** and follows it. GCP: `cd e2e && npm run gcp:all` (one cluster service account + new key + cluster, see [the architecture diagram](service_account_architecture_diagram.md#4-automated-with-playwright-e2e)); DigitalOcean: `cd e2e && npm run do:all`; Azure: `cd e2e && npm run azure:all`; AWS: `cd e2e && npm run aws:all`. See [e2e/README.md](e2e/README.md).
+> **Automated (Playwright):** [`e2e/`](e2e/README.md) does the manual GCP Console, DigitalOcean, Azure Portal and AWS Console steps (service account, roles, key; API token, Spaces key; service principal, secret, roles; IAM user, policies, access key) in a real browser, then starts that cloud's cluster pipeline (`deploy-<cloud>-cluster.yaml`) and follows it. GCP: `cd e2e && npm run gcp:all` (one cluster service account + new key + cluster, see [the architecture diagram](service_account_architecture_diagram.md#4-automated-with-playwright-e2e)); DigitalOcean: `cd e2e && npm run digitalocean:all`; Azure: `cd e2e && npm run azure:all`; AWS: `cd e2e && npm run aws:all`. See [e2e/README.md](e2e/README.md).
 >
 > **Any cloud account:** each person's accounts are a *profile* (`piyush`, `mahesh`). Choose one with `cd e2e && npm run use <profile>`, then run the commands above. A new GCP project or a new DigitalOcean, Azure or AWS account needs only new `e2e/.env.<profile>.<cloud>` files (for GCP just `GCP_PROJECT_ID`) - no code changes. See [e2e/PROFILES.md](e2e/PROFILES.md).
 
@@ -108,16 +108,22 @@ Deploying the infrastructure is done in two phases using Gitea / GitHub Actions 
 
 ### Phase 2: Kubernetes Cluster Provisioning (GKE / DOKS / AKS / EKS)
 
-This workflow provisions Kubernetes clusters across any of the supported cloud providers. Each cluster receives an isolated backend state file based on its `cluster_name`, allowing multiple clusters to run simultaneously.
+Each cloud has its own workflow. Each cluster receives an isolated backend state file based on its `cluster_name`, allowing multiple clusters to run simultaneously.
+
+| Cloud | Workflow (Actions tab) | File |
+| --- | --- | --- |
+| GCP (GKE) | **Deploy GCP (GKE) Cluster** | `.github/workflows/deploy-gcp-cluster.yaml` |
+| DigitalOcean (DOKS) | **Deploy DigitalOcean (DOKS) Cluster** | `.github/workflows/deploy-digitalocean-cluster.yaml` |
+| Azure (AKS) | **Deploy Azure (AKS) Cluster** | `.github/workflows/deploy-azure-cluster.yaml` |
+| AWS (EKS) | **Deploy AWS (EKS) Cluster** | `.github/workflows/deploy-aws-cluster.yaml` |
 
 1. Navigate to the **Actions** tab.
-2. Select the **`Deploy Kubernetes Cluster (GCP / DigitalOcean / Azure AKS / AWS EKS)`** workflow.
+2. Select your cloud's workflow from the table above.
 3. Click **Run workflow** and fill in the parameters:
-   * **Provider**: `gcp`, `digitalocean`, `azure`, or `aws`
    * **Action**: `apply` (to create/update) or `destroy` (to delete)
    * **Cluster name**: Name of your cluster (e.g., `crack-detection-cluster`). *Note: Specifying a unique cluster name provisions a new independent cluster without affecting existing clusters. Re-using an existing name updates that specific cluster.*
 
-#### Provider-Specific Inputs:
+#### Cloud-specific inputs (each workflow shows only its own):
 * **For GCP**:
   * `gcp_project_id`: Target GCP Project ID
   * `gcp_backend_bucket`: GCS bucket for backend state

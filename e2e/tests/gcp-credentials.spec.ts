@@ -12,7 +12,7 @@ import { announce } from '../lib/signin';
 /**
  * npm run gcp:credentials: everything the GKE cluster pipeline needs, done in the GCP Console as you:
  *   0. Required APIs on (IAM, Compute, Kubernetes Engine, Container Registry, Storage, Cloud DNS, ...).
- *   1. ONE cluster service account (SA_ID) with Kubernetes Engine Admin, Compute Admin, Service Account
+ *   1. ONE cluster service account (GCP_SERVICE_ACCOUNT_ID) with Kubernetes Engine Admin, Compute Admin, Service Account
  *      User, Storage Admin and DNS Administrator - no Owner, no Service Account Admin.
  *   2. A NEW JSON key every run + its single-line base64; the older keys this test made are deleted.
  *   3. The Terraform state bucket (GCP_BACKEND_BUCKET), created if missing.
@@ -21,7 +21,7 @@ import { announce } from '../lib/signin';
 
 const roleNames = REQUIRED_ROLES.map((r) => r.name);
 const roleIds = REQUIRED_ROLES.map((r) => r.id);
-const files = keyFiles(cfg.saId);
+const files = keyFiles(cfg.serviceAccountId);
 
 /** Set once this run has created the account; cleanup only ever deletes such an account. */
 let createdThisRun = false;
@@ -47,29 +47,29 @@ test(`0. required APIs are enabled (${cfg.requiredApis.join(', ')})`, async ({ p
   }
 });
 
-test.describe(`GCP service account "${cfg.saId}" in project "${cfg.projectId}"`, () => {
+test.describe(`GCP service account "${cfg.serviceAccountId}" in project "${cfg.projectId}"`, () => {
   test.describe.configure({ mode: 'serial' });
 
   test('1. creates the service account with the required roles', async ({ page }) => {
     const gcp = new GcpConsole(page);
 
     // An account that already exists is used as it is: never created again, never deleted.
-    let exists = await test.step(`Check whether ${cfg.saEmail} already exists`, async () => {
+    let exists = await test.step(`Check whether ${cfg.serviceAccountEmail} already exists`, async () => {
       if (gcloud.gcloudAvailable()) {
         try {
-          return gcloud.serviceAccountExists(cfg.saEmail);
+          return gcloud.serviceAccountExists(cfg.serviceAccountEmail);
         } catch (e) {
           console.warn(`${(e as Error).message} - checking in the Console instead.`);
         }
       }
-      return gcp.serviceAccountListed(cfg.saEmail);
+      return gcp.serviceAccountListed(cfg.serviceAccountEmail);
     });
-    console.log(`${cfg.saEmail}: ${exists ? 'already exists' : 'not found, will create it'}.`);
+    console.log(`${cfg.serviceAccountEmail}: ${exists ? 'already exists' : 'not found, will create it'}.`);
 
     if (!exists) {
       await test.step('Step 1: fill in name, ID and description', async () => {
         await gcp.openCreateServiceAccount();
-        const filled = await gcp.fillDetails({ name: cfg.saDisplayName, id: cfg.saId, description: cfg.saDescription });
+        const filled = await gcp.fillDetails({ name: cfg.serviceAccountDisplayName, id: cfg.serviceAccountId, description: cfg.serviceAccountDescription });
         if (filled === 'exists') {
           // The Console says this ID is taken: the account exists, use it instead of creating it.
           exists = true;
@@ -86,9 +86,9 @@ test.describe(`GCP service account "${cfg.saId}" in project "${cfg.projectId}"`,
 
     if (exists) {
       if (!cfg.isRealAccount) {
-        throw new Error(`Generated account ${cfg.saEmail} already exists - unexpected. Re-run to get a new ID.`);
+        throw new Error(`Generated account ${cfg.serviceAccountEmail} already exists - unexpected. Re-run to get a new ID.`);
       }
-      console.log(`${cfg.saEmail} already exists - using it as it is (not creating it again), checking its roles.`);
+      console.log(`${cfg.serviceAccountEmail} already exists - using it as it is (not creating it again), checking its roles.`);
     } else {
       // A role that can't be picked here is skipped (its empty row removed) and granted on the IAM
       // page below, so the wizard can always finish with "Done".
@@ -111,31 +111,31 @@ test.describe(`GCP service account "${cfg.saId}" in project "${cfg.projectId}"`,
     }
 
     await test.step('Service account is listed and enabled', async () => {
-      await gcp.serviceAccountListed(cfg.saEmail); // opens the list, filtered to this account
-      const row = gcp.serviceAccountRow(cfg.saEmail).first();
+      await gcp.serviceAccountListed(cfg.serviceAccountEmail); // opens the list, filtered to this account
+      const row = gcp.serviceAccountRow(cfg.serviceAccountEmail).first();
       await expect(row).toBeVisible();
       await expect(row).toContainText(/enabled/i);
-      if (!exists) await expect(row).toContainText(cfg.saDisplayName);
+      if (!exists) await expect(row).toContainText(cfg.serviceAccountDisplayName);
     });
 
     await test.step('IAM page shows all required roles (missing ones are granted)', async () => {
-      let missing = await gcp.missingRoles(cfg.saEmail, roleNames);
+      let missing = await gcp.missingRoles(cfg.serviceAccountEmail, roleNames);
       if (missing.length) {
-        console.log(`${cfg.saEmail} is missing: ${missing.join(', ')} - granting them on the IAM page.`);
-        await gcp.grantRoles(cfg.saEmail, missing);
+        console.log(`${cfg.serviceAccountEmail} is missing: ${missing.join(', ')} - granting them on the IAM page.`);
+        await gcp.grantRoles(cfg.serviceAccountEmail, missing);
         // IAM changes take a moment to show up.
         await expect
-          .poll(async () => (missing = await gcp.missingRoles(cfg.saEmail, roleNames)), { timeout: 300_000, intervals: [15_000] })
+          .poll(async () => (missing = await gcp.missingRoles(cfg.serviceAccountEmail, roleNames)), { timeout: 300_000, intervals: [15_000] })
           .toEqual([]);
       }
-      expect(missing, `${cfg.saEmail} is missing roles`).toEqual([]);
-      console.log(`${cfg.saEmail} has all required roles: ${roleNames.join(', ')}.`);
+      expect(missing, `${cfg.serviceAccountEmail} is missing roles`).toEqual([]);
+      console.log(`${cfg.serviceAccountEmail} has all required roles: ${roleNames.join(', ')}.`);
     });
 
     if (gcloud.gcloudAvailable()) {
       await test.step('gcloud: project IAM policy has the required roles', async () => {
         // IAM changes are eventually consistent - poll for a short while.
-        const check = expect.poll(() => gcloud.projectRolesOf(cfg.saEmail).sort(), {
+        const check = expect.poll(() => gcloud.projectRolesOf(cfg.serviceAccountEmail).sort(), {
           timeout: 60_000,
           intervals: [2_000, 5_000],
         });
@@ -147,7 +147,7 @@ test.describe(`GCP service account "${cfg.saId}" in project "${cfg.projectId}"`,
   });
 
   test('2. creates and downloads a JSON key, and encodes it as single-line base64', async ({ page }) => {
-    await createOrReuseJsonKey(new GcpConsole(page), cfg.saId, cfg.saEmail, cfg.saKeyFile);
+    await createOrReuseJsonKey(new GcpConsole(page), cfg.serviceAccountId, cfg.serviceAccountEmail, cfg.serviceAccountKeyFile);
   });
 
   test(`3. Terraform state bucket "${githubCfg.backendBucket}" exists (created if missing)`, async () => {
@@ -160,7 +160,7 @@ test.describe(`GCP service account "${cfg.saId}" in project "${cfg.projectId}"`,
       throw new Error(`gs://${bucket} belongs to another project (bucket names are global). Leave GCP_BACKEND_BUCKET empty in ${path.basename(CLOUD_ENV_FILE)} (= <project-id>-terraform-state) or set another unique name.`);
     }
     if (!cfg.createBackendBucket || !cfg.isRealAccount) {
-      throw new Error(`gs://${bucket} doesn't exist. Create it, or run with SA_ID set and CREATE_BACKEND_BUCKET=true.`);
+      throw new Error(`gs://${bucket} doesn't exist. Create it, or run with GCP_SERVICE_ACCOUNT_ID set and GCP_CREATE_BACKEND_BUCKET=true.`);
     }
     await test.step(`Create gs://${bucket} in ${cfg.bucketLocation} (versioning on, public access blocked)`, async () => {
       await createBucket(token, cfg.projectId, bucket, cfg.bucketLocation);
@@ -171,7 +171,7 @@ test.describe(`GCP service account "${cfg.saId}" in project "${cfg.projectId}"`,
 
   test.afterAll(async ({ browser }) => {
     if (!cfg.cleanup || !createdThisRun) {
-      console.log(`Keeping ${cfg.saEmail}. Key files: ${files.json}, ${files.b64}`);
+      console.log(`Keeping ${cfg.serviceAccountEmail}. Key files: ${files.json}, ${files.b64}`);
       return;
     }
 
@@ -179,7 +179,7 @@ test.describe(`GCP service account "${cfg.saId}" in project "${cfg.projectId}"`,
     for (const file of [files.json, files.b64]) fs.rmSync(file, { force: true });
 
     if (gcloud.gcloudAvailable()) {
-      gcloud.deleteServiceAccount(cfg.saEmail, roleIds);
+      gcloud.deleteServiceAccount(cfg.serviceAccountEmail, roleIds);
       return;
     }
 
@@ -189,7 +189,7 @@ test.describe(`GCP service account "${cfg.saId}" in project "${cfg.projectId}"`,
     );
     const context = await browser.newContext({ storageState: test.info().project.use.storageState });
     try {
-      await new GcpConsole(await context.newPage()).deleteServiceAccount(cfg.saEmail);
+      await new GcpConsole(await context.newPage()).deleteServiceAccount(cfg.serviceAccountEmail);
     } finally {
       await context.close();
     }

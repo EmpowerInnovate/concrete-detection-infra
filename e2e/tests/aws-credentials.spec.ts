@@ -8,7 +8,7 @@ import {
 import { AWS_AUTH_FILE } from '../lib/paths';
 
 /**
- * AWS credentials for the "Deploy Kubernetes Cluster" pipeline (provider = aws), clicked in the IAM console:
+ * AWS credentials for the "Deploy AWS (EKS) Cluster" pipeline (deploy-aws-cluster.yaml), clicked in the IAM console:
  *   1. IAM user "crack-detection-eks-deployer" with PowerUserAccess + IAMFullAccess, and an access key
  *      (Access key ID + Secret access key, read from the page) -> aws_access_key_id, aws_secret_access_key
  *   2. Terraform state: S3 bucket (versioned, private) + DynamoDB lock table, created if missing

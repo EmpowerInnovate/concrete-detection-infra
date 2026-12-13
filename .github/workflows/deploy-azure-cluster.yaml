@@ -1,0 +1,365 @@
+name: Deploy Azure (AKS) Cluster
+
+# ===========================================================
+# Creates (action = apply) or deletes (action = destroy) the Azure (AKS) cluster
+# with the Terraform in ./azure-cluster.
+# Inputs: subscription, tenant, service principal client ID + secret, state storage account, location.
+# Filled in by the e2e tests: cd e2e && npm run azure:all (or azure:cluster).
+# One pipeline per cloud: deploy-gcp-cluster.yaml, deploy-digitalocean-cluster.yaml,
+# deploy-azure-cluster.yaml, deploy-aws-cluster.yaml.
+# ===========================================================
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "Apply = create cluster | Destroy = delete cluster"
+        required: true
+        default: "apply"
+        type: choice
+        options:
+          - apply
+          - destroy
+
+      cluster_name:
+        description: "Cluster name (AKS)"
+        required: false
+        default: "crack-detection-cluster"
+        type: string
+
+      azure_subscription_id:
+        description: "[Azure] Subscription ID"
+        required: false
+        type: string
+
+      azure_tenant_id:
+        description: "[Azure] Tenant ID (Directory ID)"
+        required: false
+        type: string
+
+      azure_client_id:
+        description: "[Azure] Service Principal Client ID (App ID)"
+        required: false
+        type: string
+
+      azure_client_secret:
+        description: "[Azure] Service Principal Client Secret"
+        required: false
+        type: string
+
+      azure_resource_group:
+        description: "[Azure] Resource Group for AKS (leave blank to auto-create '<cluster_name>-rg')"
+        required: false
+        type: string
+
+      azure_storage_account:
+        description: "[Azure] Storage Account name for Terraform backend"
+        required: false
+        type: string
+
+      azure_location:
+        description: "[Azure] Region for the AKS cluster  e.g. eastus"
+        required: false
+        default: "eastus"
+        type: string
+
+jobs:
+  provision-cluster:
+    name: Provision Azure (AKS) Cluster
+    runs-on: ubuntu-latest
+    env:
+      # registry.terraform.io sometimes answers slowly ("Client.Timeout exceeded while awaiting headers"
+      # in terraform init): wait longer than the default 10 s and retry it more often.
+      TF_REGISTRY_CLIENT_TIMEOUT: "60"
+      TF_REGISTRY_DISCOVERY_RETRY: "5"
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Print input parameters
+        run: |
+          echo "================================================"
+          echo "  Pipeline Input Parameters (Azure (AKS))"
+          echo "================================================"
+          echo "  action                  : ${{ github.event.inputs.action }}"
+          echo "  cluster_name            : ${{ github.event.inputs.cluster_name }}"
+          echo "  azure_subscription_id   : ${{ github.event.inputs.azure_subscription_id }}"
+          echo "  azure_tenant_id         : ${{ github.event.inputs.azure_tenant_id }}"
+          echo "  azure_client_id         : ${{ github.event.inputs.azure_client_id != '' && 'provided' || 'NOT provided' }}"
+          echo "  azure_client_secret     : ${{ github.event.inputs.azure_client_secret != '' && 'provided' || 'NOT provided' }}"
+          echo "  azure_resource_group    : ${{ github.event.inputs.azure_resource_group }}"
+          echo "  azure_storage_account   : ${{ github.event.inputs.azure_storage_account }}"
+          echo "  azure_location          : ${{ github.event.inputs.azure_location }}"
+          echo "================================================"
+
+      - name: Print Account & Target Info (Azure)
+        run: |
+          SUB_ID="${{ github.event.inputs.azure_subscription_id }}"
+          echo "======================================================"
+          echo " Azure Subscription ID:      ${SUB_ID:0:8}...${SUB_ID: -4}"
+          echo " Azure Tenant ID:            ${{ github.event.inputs.azure_tenant_id }}"
+          echo " Azure Location:             ${{ github.event.inputs.azure_location }}"
+          echo " Cluster Name:               ${{ github.event.inputs.cluster_name }}"
+          echo " Storage Account (State):    ${{ github.event.inputs.azure_storage_account }}"
+          echo "======================================================"
+
+      - name: Validate required inputs
+        run: |
+          [[ -z "${{ github.event.inputs.azure_subscription_id }}" ]] && echo "ERROR: azure_subscription_id is required" && exit 1
+          [[ -z "${{ github.event.inputs.azure_tenant_id }}" ]]       && echo "ERROR: azure_tenant_id is required" && exit 1
+          [[ -z "${{ github.event.inputs.azure_client_id }}" && -z "${{ secrets.AZURE_CLIENT_ID }}" ]] && echo "ERROR: azure_client_id is required" && exit 1
+          [[ -z "${{ github.event.inputs.azure_client_secret }}" && -z "${{ secrets.AZURE_CLIENT_SECRET }}" ]] && echo "ERROR: azure_client_secret is required" && exit 1
+          [[ -z "${{ github.event.inputs.azure_storage_account }}" ]] && echo "ERROR: azure_storage_account is required" && exit 1
+          echo "Azure inputs validated."
+
+      - name: Set working directory
+        id: setdir
+        run: |
+          echo "dir=./azure-cluster" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.7.0
+
+      # registry.terraform.io sometimes times out or answers 502/503 for a few minutes. tf-init runs
+      # `terraform init` and, only for such registry/network errors, waits and tries again (4 tries,
+      # 30/60/90 s apart). Any other init error fails at once, as before.
+      - name: Install tf-init (terraform init with retries)
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          cat > "$HOME/.local/bin/tf-init" <<'EOS'
+          #!/usr/bin/env bash
+          set -o pipefail
+          log=$(mktemp)
+          for i in 1 2 3 4; do
+            terraform init "$@" 2>&1 | tee "$log"
+            code=$?
+            if [ "$code" -eq 0 ]; then rm -f "$log"; exit 0; fi
+            if [ "$i" -lt 4 ] && grep -Eqi 'registry\.terraform\.io|releases\.hashicorp\.com|Bad Gateway|Service Unavailable|Gateway Time-?out|Client\.Timeout|TLS handshake timeout|connection reset|i/o timeout' "$log"; then
+              echo "::warning::terraform init: the Terraform registry did not answer (try $i of 4) - retrying in $((i * 30)) s..."
+              sleep $((i * 30))
+              continue
+            fi
+            rm -f "$log"; exit "$code"
+          done
+          EOS
+          chmod +x "$HOME/.local/bin/tf-init"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      # ==== Azure Auth ====
+      - name: Authenticate to Azure
+        env:
+          INPUT_CLIENT_ID: ${{ github.event.inputs.azure_client_id }}
+          INPUT_CLIENT_SECRET: ${{ github.event.inputs.azure_client_secret }}
+          SECRET_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          SECRET_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          TENANT_ID: ${{ github.event.inputs.azure_tenant_id }}
+          SUBSCRIPTION_ID: ${{ github.event.inputs.azure_subscription_id }}
+        run: |
+          CLIENT_ID="${INPUT_CLIENT_ID:-$SECRET_CLIENT_ID}"
+          CLIENT_SECRET="${INPUT_CLIENT_SECRET:-$SECRET_CLIENT_SECRET}"
+
+          echo "::add-mask::$CLIENT_SECRET"
+          echo "ARM_CLIENT_ID=$CLIENT_ID" >> $GITHUB_ENV
+          echo "ARM_CLIENT_SECRET=$CLIENT_SECRET" >> $GITHUB_ENV
+          echo "ARM_SUBSCRIPTION_ID=$SUBSCRIPTION_ID" >> $GITHUB_ENV
+          echo "ARM_TENANT_ID=$TENANT_ID" >> $GITHUB_ENV
+
+          az login --service-principal -u "$CLIENT_ID" -p "$CLIENT_SECRET" --tenant "$TENANT_ID"
+          az account set --subscription "$SUBSCRIPTION_ID"
+          echo "Azure CLI authenticated for Subscription: $SUBSCRIPTION_ID"
+
+      - name: Terraform Init (Azure)
+        run: |
+          CLUSTER_NAME="${{ github.event.inputs.cluster_name }}"
+          if [ -z "$CLUSTER_NAME" ]; then
+            CLUSTER_NAME="crack-detection-cluster"
+          fi
+          STORAGE_ACCOUNT="${{ github.event.inputs.azure_storage_account }}"
+          CONTAINER="tfstate"
+          LOCATION="${{ github.event.inputs.azure_location }}"
+          if [ -z "$LOCATION" ]; then
+            LOCATION="eastus"
+          fi
+
+          # A disabled subscription is read-only: the state storage keys can't even be listed
+          # (409 ReadOnlyDisabledSubscription), so fail here with the reason instead of in init.
+          SUB=$(az account show --query "{id:id, name:name, state:state}" -o json)
+          SUB_ID=$(echo "$SUB" | jq -r '.id')
+          SUB_STATE=$(echo "$SUB" | jq -r '.state')
+          echo "Azure subscription: $(echo "$SUB" | jq -r '.name') ($SUB_ID), state: $SUB_STATE"
+          # 'Warned' (billing issue) can already be read-only too, so only 'Enabled' is allowed.
+          if [ "$SUB_STATE" != "Enabled" ]; then
+            echo "::error::Azure subscription '$SUB_ID' is '$SUB_STATE', so it is read-only and nothing can be created or changed. This is usually an expired free trial/credit, a spending limit, or a billing problem. Re-enable it in the Azure portal (Subscriptions -> $SUB_ID -> Reactivate / remove spending limit, or upgrade to Pay-As-You-Go), or rerun with AZURE_CREDENTIALS for an active subscription."
+            exit 1
+          fi
+
+          # Discover or configure the storage account resource group
+          SA_RG=$(az storage account list --query "[?name=='$STORAGE_ACCOUNT'].resourceGroup" -o tsv 2>/dev/null || echo "")
+          if [ -z "$SA_RG" ]; then
+            SA_RG="${{ github.event.inputs.azure_resource_group }}"
+          fi
+          if [ -z "$SA_RG" ]; then
+            SA_RG="crack-detection-tfstate-rg"
+          fi
+
+          # Ensure the backend Resource Group exists
+          if ! az group show --name "$SA_RG" &>/dev/null; then
+            echo "Resource Group '$SA_RG' does not exist. Creating in $LOCATION..."
+            az group create --name "$SA_RG" --location "$LOCATION" --tags Environment=production Project=crack-detection
+          fi
+
+          # Ensure the backend Storage Account exists
+          if ! az storage account show --name "$STORAGE_ACCOUNT" --resource-group "$SA_RG" &>/dev/null; then
+            echo "Storage Account '$STORAGE_ACCOUNT' does not exist. Creating in $SA_RG ($LOCATION)..."
+            az storage account create \
+              --name "$STORAGE_ACCOUNT" \
+              --resource-group "$SA_RG" \
+              --location "$LOCATION" \
+              --sku Standard_LRS \
+              --min-tls-version TLS1_2 \
+              --allow-blob-public-access false
+          fi
+
+          # Ensure the Blob Container exists
+          echo "Ensuring backend blob container '$CONTAINER' exists in storage account '$STORAGE_ACCOUNT'..."
+          az storage container create \
+            --name "$CONTAINER" \
+            --account-name "$STORAGE_ACCOUNT" \
+            --auth-mode login 2>/dev/null || true
+
+          # The next step must never let Terraform manage (and so possibly destroy) this group.
+          echo "TFSTATE_RG=$SA_RG" >> "$GITHUB_ENV"
+
+          echo "Initializing Terraform Azure backend:"
+          echo "  resource_group_name  = $SA_RG"
+          echo "  storage_account_name = $STORAGE_ACCOUNT"
+          echo "  container_name       = $CONTAINER"
+          echo "  key                  = aks/${CLUSTER_NAME}.tfstate"
+
+          if tf-init -input=false \
+            -backend-config="resource_group_name=$SA_RG" \
+            -backend-config="storage_account_name=$STORAGE_ACCOUNT" \
+            -backend-config="container_name=$CONTAINER" \
+            -backend-config="key=aks/${CLUSTER_NAME}.tfstate" 2>&1 | tee init.log; [[ ${PIPESTATUS[0]} -ne 0 ]]; then
+            # The state can lag behind billing, so the subscription may report 'Enabled' yet be read-only.
+            if grep -q "ReadOnlyDisabledSubscription" init.log; then
+              echo "::error::Azure subscription '$SUB_ID' is disabled/read-only (reported state: '$SUB_STATE'). Resolve the billing issue and re-enable it in the Azure portal (Subscriptions -> $SUB_ID -> Reactivate / remove spending limit, or upgrade to Pay-As-You-Go), or rerun with AZURE_CREDENTIALS for an active subscription."
+            fi
+            exit 1
+          fi
+        working-directory: ${{ steps.setdir.outputs.dir }}
+
+      # ==== Azure: decide whether Terraform creates the AKS resource group or reuses one ====
+      # Creating a group that already exists fails with "a resource with the ID ... already
+      # exists". So: keep managing a group Terraform created earlier (it is in state); reuse an
+      # existing group as read-only data (destroy then leaves it alone); create it otherwise.
+      # The Terraform state resource group is never managed, so destroy can't wipe the state.
+      - name: Resolve AKS resource group (Azure)
+        run: |
+          CLUSTER_NAME="${{ github.event.inputs.cluster_name }}"
+          CLUSTER_NAME="${CLUSTER_NAME:-crack-detection-cluster}"
+          RG="${{ github.event.inputs.azure_resource_group }}"
+          RG="${RG:-${CLUSTER_NAME}-rg}"
+
+          IN_STATE=""
+          terraform state list 2>/dev/null | grep -qx 'azurerm_resource_group.cluster\[0\]' && IN_STATE=1
+          if [[ "$RG" == "$TFSTATE_RG" ]]; then
+            echo "::warning::'$RG' holds the Terraform state storage account. The cluster is placed in it as an existing group, but Terraform will not manage or delete it. Leave azure_resource_group blank to give the cluster its own '${CLUSTER_NAME}-rg'."
+            if [[ -n "$IN_STATE" ]]; then
+              echo "Removing '$RG' from Terraform state so destroy cannot delete it (the group itself is untouched)."
+              terraform state rm 'azurerm_resource_group.cluster[0]'
+              IN_STATE=""
+            fi
+            CREATE=false
+          elif [[ -n "$IN_STATE" ]]; then
+            echo "Resource group '$RG' is managed by Terraform (in state)."
+            CREATE=true
+          elif [[ "$(az group exists --name "$RG")" == "true" ]]; then
+            echo "Resource group '$RG' already exists - using it as is (Terraform will not create or delete it)."
+            CREATE=false
+          else
+            echo "Resource group '$RG' does not exist - Terraform will create it."
+            CREATE=true
+          fi
+          echo "TF_VAR_resource_group_name=$RG" >> "$GITHUB_ENV"
+          echo "TF_VAR_create_resource_group=$CREATE" >> "$GITHUB_ENV"
+        working-directory: ${{ steps.setdir.outputs.dir }}
+
+      # ==== Terraform Plan / Apply / Destroy ====
+      - name: Terraform Validate
+        run: terraform validate
+        working-directory: ${{ steps.setdir.outputs.dir }}
+
+      - name: Terraform Plan
+        run: |
+          export TF_VAR_cluster_name="${{ github.event.inputs.cluster_name }}"
+          export TF_VAR_location="${{ github.event.inputs.azure_location }}"
+
+          if [[ "${{ github.event.inputs.action }}" == "apply" ]]; then
+            terraform plan -out=tfplan
+          else
+            terraform plan -destroy -out=tfplan
+          fi
+
+        working-directory: ${{ steps.setdir.outputs.dir }}
+      - name: Terraform Apply
+        if: ${{ github.event.inputs.action == 'apply' }}
+        run: |
+          export TF_VAR_cluster_name="${{ github.event.inputs.cluster_name }}"
+          export TF_VAR_location="${{ github.event.inputs.azure_location }}"
+
+          terraform apply -auto-approve tfplan
+
+        working-directory: ${{ steps.setdir.outputs.dir }}
+      # ==== Pre-destroy: clean up Azure LoadBalancers and Services ====
+      - name: AKS Pre-Destroy Cleanup (Azure)
+        if: ${{ github.event.inputs.action == 'destroy' }}
+        run: |
+          CLUSTER_NAME="${{ github.event.inputs.cluster_name }}"
+          RG="$TF_VAR_resource_group_name"
+
+          echo "Connecting to AKS cluster $CLUSTER_NAME in $RG..."
+          az aks get-credentials --resource-group "$RG" --name "$CLUSTER_NAME" --overwrite-existing || true
+
+          echo "Uninstalling helm charts and deleting ingresses/services to release Azure Load Balancers and Public IPs..."
+          helm list -A -q | xargs -I {} helm uninstall {} || true
+          kubectl delete ingress --all --all-namespaces || true
+          kubectl delete svc --all --all-namespaces --field-selector metadata.name!=kubernetes || true
+
+          echo "⏳ Waiting 30s for Azure Load Balancers and Public IPs to be cleanly released..."
+          sleep 30
+
+      # ==== Run Terraform destroy (plan was already created above) ====
+      - name: Terraform Destroy
+        if: ${{ github.event.inputs.action == 'destroy' }}
+        run: |
+          export TF_VAR_cluster_name="${{ github.event.inputs.cluster_name }}"
+          export TF_VAR_location="${{ github.event.inputs.azure_location }}"
+          terraform apply -auto-approve tfplan
+
+        working-directory: ${{ steps.setdir.outputs.dir }}
+      # ==== Post-apply: print connect command (Azure) ====
+      - name: Output AKS cluster connect command
+        if: ${{ github.event.inputs.action == 'apply' }}
+        run: |
+          CLUSTER_NAME="${{ github.event.inputs.cluster_name }}"
+          RG="${{ github.event.inputs.azure_resource_group }}"
+          if [ -z "$RG" ]; then
+            RG="${CLUSTER_NAME}-rg"
+          fi
+          echo "============================================"
+          echo "  AKS Cluster Connect Command"
+          echo "============================================"
+          echo "az aks get-credentials --resource-group $RG --name $CLUSTER_NAME --overwrite-existing"
+          echo "kubectl get nodes"
+          echo "============================================"
+
+      - name: Cleanup
+        if: always()
+        run: |
+          rm -f tfplan
+          rm -f $HOME/gcp-key.json
+        working-directory: ${{ steps.setdir.outputs.dir }}

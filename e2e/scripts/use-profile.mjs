@@ -6,11 +6,11 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const file = path.join(root, '.profile');
-const clouds = ['gcp', 'do', 'azure', 'aws'];
+const clouds = ['gcp', 'digitalocean', 'azure', 'aws'];
 
 const profiles = {};
 for (const f of fs.readdirSync(root)) {
-  const m = f.match(/^\.env\.([A-Za-z0-9_-]+)(?:\.(gcp|do|azure|aws))?$/);
+  const m = f.match(/^\.env\.([A-Za-z0-9_-]+)(?:\.(gcp|digitalocean|azure|aws))?$/);
   if (!m || m[1] === 'example' || clouds.includes(m[1])) continue;
   (profiles[m[1]] ??= new Set());
   if (m[2]) profiles[m[1]].add(m[2]);
@@ -40,4 +40,4 @@ if (!profiles[wanted]) {
 }
 fs.writeFileSync(file, `${wanted}\n`);
 console.log(`Active profile: ${wanted}  (clouds: ${[...profiles[wanted]].sort().join(', ') || 'none yet'})`);
-console.log('Every npm run gcp:/do:/azure:/aws: command now uses this profile\'s accounts.');
+console.log('Every npm run gcp:/digitalocean:/azure:/aws: command now uses this profile\'s accounts.');

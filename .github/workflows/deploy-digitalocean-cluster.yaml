@@ -1,0 +1,362 @@
+name: Deploy DigitalOcean (DOKS) Cluster
+
+# ===========================================================
+# Creates (action = apply) or deletes (action = destroy) the DigitalOcean (DOKS) cluster
+# with the Terraform in ./digitalocean-cluster.
+# Inputs: API token, Spaces access key + secret (Terraform state) and region.
+# Filled in by the e2e tests: cd e2e && npm run digitalocean:all (or digitalocean:cluster).
+# One pipeline per cloud: deploy-gcp-cluster.yaml, deploy-digitalocean-cluster.yaml,
+# deploy-azure-cluster.yaml, deploy-aws-cluster.yaml.
+# ===========================================================
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "Apply = create cluster | Destroy = delete cluster"
+        required: true
+        default: "apply"
+        type: choice
+        options:
+          - apply
+          - destroy
+
+      cluster_name:
+        description: "Cluster name (DOKS)"
+        required: false
+        default: "crack-detection-cluster"
+        type: string
+
+      do_token:
+        description: "[DO] DigitalOcean API token"
+        required: false
+        type: string
+
+      do_access_key:
+        description: "[DO] Spaces access key (Terraform backend)"
+        required: false
+        type: string
+
+      do_secret_key:
+        description: "[DO] Spaces secret key (Terraform backend)"
+        required: false
+        type: string
+
+      do_cluster_region:
+        description: "[DO] Region for the DOKS cluster  e.g. nyc1 (sfo3/nyc3 often have no capacity)"
+        required: false
+        default: "nyc1"
+        type: string
+
+jobs:
+  provision-cluster:
+    name: Provision DigitalOcean (DOKS) Cluster
+    runs-on: ubuntu-latest
+    env:
+      # registry.terraform.io sometimes answers slowly ("Client.Timeout exceeded while awaiting headers"
+      # in terraform init): wait longer than the default 10 s and retry it more often.
+      TF_REGISTRY_CLIENT_TIMEOUT: "60"
+      TF_REGISTRY_DISCOVERY_RETRY: "5"
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Print input parameters
+        run: |
+          echo "================================================"
+          echo "  Pipeline Input Parameters (DigitalOcean (DOKS))"
+          echo "================================================"
+          echo "  action                  : ${{ github.event.inputs.action }}"
+          echo "  cluster_name            : ${{ github.event.inputs.cluster_name }}"
+          echo "  do_token                : ${{ github.event.inputs.do_token != '' && 'provided' || 'NOT provided' }}"
+          echo "  do_access_key           : ${{ github.event.inputs.do_access_key != '' && 'provided' || 'NOT provided' }}"
+          echo "  do_secret_key           : ${{ github.event.inputs.do_secret_key != '' && 'provided' || 'NOT provided' }}"
+          echo "  do_cluster_region       : ${{ github.event.inputs.do_cluster_region }}"
+          echo "================================================"
+
+      - name: Validate required inputs
+        run: |
+          [[ -z "${{ github.event.inputs.do_token }}" ]] && echo "ERROR: do_token is required" && exit 1
+          echo "DigitalOcean inputs validated."
+
+      - name: Set working directory
+        id: setdir
+        run: |
+          echo "dir=./digitalocean-cluster" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.7.0
+
+      # registry.terraform.io sometimes times out or answers 502/503 for a few minutes. tf-init runs
+      # `terraform init` and, only for such registry/network errors, waits and tries again (4 tries,
+      # 30/60/90 s apart). Any other init error fails at once, as before.
+      - name: Install tf-init (terraform init with retries)
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          cat > "$HOME/.local/bin/tf-init" <<'EOS'
+          #!/usr/bin/env bash
+          set -o pipefail
+          log=$(mktemp)
+          for i in 1 2 3 4; do
+            terraform init "$@" 2>&1 | tee "$log"
+            code=$?
+            if [ "$code" -eq 0 ]; then rm -f "$log"; exit 0; fi
+            if [ "$i" -lt 4 ] && grep -Eqi 'registry\.terraform\.io|releases\.hashicorp\.com|Bad Gateway|Service Unavailable|Gateway Time-?out|Client\.Timeout|TLS handshake timeout|connection reset|i/o timeout' "$log"; then
+              echo "::warning::terraform init: the Terraform registry did not answer (try $i of 4) - retrying in $((i * 30)) s..."
+              sleep $((i * 30))
+              continue
+            fi
+            rm -f "$log"; exit "$code"
+          done
+          EOS
+          chmod +x "$HOME/.local/bin/tf-init"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Terraform Init (DigitalOcean)
+        env:
+          TF_VAR_digitalocean_token: ${{ github.event.inputs.do_token }}
+          DO_TOKEN: ${{ github.event.inputs.do_token }}
+          AWS_ACCESS_KEY_ID: ${{ github.event.inputs.do_access_key }}
+          AWS_SECRET_ACCESS_KEY: ${{ github.event.inputs.do_secret_key }}
+          BUCKET_PREFIX: terraform-crack-detection
+          SPACES_REGIONS: "nyc3 sfo3 sfo2 ams3 fra1 sgp1 syd1 blr1 lon1 tor1 atl1"
+        run: |
+          CLUSTER_NAME="${{ github.event.inputs.cluster_name }}"
+          if [ -z "$CLUSTER_NAME" ]; then
+            CLUSTER_NAME="crack-detection-cluster"
+          fi
+
+          # Spaces bucket names are unique per region, so a fixed name such as
+          # 'terraform-crack-detection' may already belong to another account. Find the
+          # state bucket among the buckets this key can see ('<prefix>' or '<prefix>-*'),
+          # in whichever region it lives, instead of assuming a fixed name in nyc3.
+          list_buckets() {
+            aws s3api list-buckets --region us-east-1 --endpoint-url "https://$1.digitaloceanspaces.com" \
+              --query 'Buckets[].Name' --output text 2>/dev/null | tr '\t' '\n' | grep -v '^None$' || true
+          }
+          BUCKET="" BUCKET_REGION=""
+          echo "::group::Buckets visible to the Spaces key"
+          for R in $SPACES_REGIONS; do
+            NAMES=$(list_buckets "$R")
+            echo "  $R: $(echo $NAMES)"
+            [[ -n "$BUCKET" ]] && continue
+            # Prefer the exact prefix name, then the first '<prefix>-*' bucket.
+            MATCH=$(echo "$NAMES" | grep -x "$BUCKET_PREFIX" || echo "$NAMES" | grep -E "^${BUCKET_PREFIX}-" | sort | head -n 1 || true)
+            if [[ -n "$MATCH" ]]; then
+              BUCKET="$MATCH" BUCKET_REGION="$R"
+            fi
+          done
+          echo "::endgroup::"
+
+          if [[ -z "$BUCKET" ]]; then
+            # None yet: create one whose name is unique to this DO account
+            # (suffix derived from the account UUID, so reruns pick the same name).
+            BUCKET_REGION="${{ github.event.inputs.do_cluster_region }}"
+            BUCKET_REGION="${BUCKET_REGION:-sfo3}"
+            [[ " $SPACES_REGIONS " == *" $BUCKET_REGION "* ]] || BUCKET_REGION="nyc3"
+            ACCOUNT_UUID=$(curl -sf -H "Authorization: Bearer $DO_TOKEN" https://api.digitalocean.com/v2/account | jq -r '.account.uuid // empty' || true)
+            SUFFIX=$(printf '%s' "${ACCOUNT_UUID:-$AWS_ACCESS_KEY_ID}" | sha256sum | cut -c1-8)
+            BUCKET="${BUCKET_PREFIX}-${SUFFIX}"
+            echo "No '$BUCKET_PREFIX*' bucket visible to the key - creating '$BUCKET' in $BUCKET_REGION..."
+            if ! ERR=$(aws s3api create-bucket --bucket "$BUCKET" --region us-east-1 \
+                 --endpoint-url "https://$BUCKET_REGION.digitaloceanspaces.com" 2>&1); then
+              echo "::error::Could not create Spaces bucket '$BUCKET' in $BUCKET_REGION: $ERR"
+              echo "::error::Create a bucket named '$BUCKET_PREFIX-<something-unique>' in the DO console (or use a full-access Spaces key) and rerun."
+              exit 1
+            fi
+          fi
+          echo "Terraform state bucket: $BUCKET ($BUCKET_REGION)"
+
+          cat > backend.hcl <<HCL
+          bucket    = "$BUCKET"
+          key       = "DO-cluster/${CLUSTER_NAME}.tfstate"
+          endpoints = { s3 = "https://${BUCKET_REGION}.digitaloceanspaces.com" }
+          HCL
+
+          echo "Initializing Terraform DO backend with key=DO-cluster/${CLUSTER_NAME}.tfstate"
+          for attempt in 1 2 3; do
+            echo "Terraform init attempt $attempt of 3..."
+            if tf-init -input=false -reconfigure \
+              -backend-config=backend.hcl \
+              -backend-config="access_key=$AWS_ACCESS_KEY_ID" \
+              -backend-config="secret_key=$AWS_SECRET_ACCESS_KEY" 2>&1 | tee init.log; [[ ${PIPESTATUS[0]} -eq 0 ]]; then
+              break
+            fi
+            # Auth/permission errors won't fix themselves, so don't retry them.
+            if grep -qE "AccessDenied|InvalidAccessKeyId|SignatureDoesNotMatch|StatusCode: 403" init.log; then
+              echo "::error::Spaces rejected the do_access_key/do_secret_key for bucket '$BUCKET' ($BUCKET_REGION). If it is a limited-access key, give it read/write on that bucket."
+              exit 1
+            fi
+            if [[ $attempt -lt 3 ]]; then
+              echo "Init failed, retrying in 30s..."
+              sleep 30
+            else
+              echo "Terraform init failed after 3 attempts."
+              exit 1
+            fi
+          done
+        working-directory: ${{ steps.setdir.outputs.dir }}
+
+      # ==== Terraform Plan / Apply / Destroy ====
+      - name: Terraform Validate
+        run: terraform validate
+        working-directory: ${{ steps.setdir.outputs.dir }}
+
+      - name: Terraform Plan
+        env:
+          TF_VAR_digitalocean_token: ${{ github.event.inputs.do_token }}
+        run: |
+          export TF_VAR_cluster_name="${{ github.event.inputs.cluster_name }}"
+          export TF_VAR_region="${{ github.event.inputs.do_cluster_region }}"
+
+          if [[ "${{ github.event.inputs.action }}" == "apply" ]]; then
+            terraform plan -out=tfplan
+          else
+            terraform plan -destroy -out=tfplan
+          fi
+
+        working-directory: ${{ steps.setdir.outputs.dir }}
+      - name: Check DigitalOcean account status
+        if: ${{ github.event.inputs.action == 'apply' }}
+        env:
+          DO_TOKEN: ${{ github.event.inputs.do_token }}
+        run: |
+          ACCOUNT=$(curl -sf -H "Authorization: Bearer $DO_TOKEN" https://api.digitalocean.com/v2/account) \
+            || { echo "::error::Could not query the DigitalOcean account API, check do_token"; exit 1; }
+          echo "$ACCOUNT" | jq '.account | {status, status_message, email_verified, droplet_limit, volume_limit}'
+          STATUS=$(echo "$ACCOUNT" | jq -r '.account.status')
+          LIMIT=$(echo "$ACCOUNT" | jq -r '.account.droplet_limit')
+          DROPLETS=$(curl -sf -H "Authorization: Bearer $DO_TOKEN" "https://api.digitalocean.com/v2/droplets?per_page=1" | jq -r '.meta.total')
+          echo "Droplets in use: $DROPLETS / $LIMIT"
+          if [[ "$STATUS" != "active" ]]; then
+            echo "::error::DigitalOcean account status is '$STATUS': $(echo "$ACCOUNT" | jq -r '.account.status_message'). Resolve this in the DO dashboard before creating a cluster."
+            exit 1
+          fi
+          if [[ "$(echo "$ACCOUNT" | jq -r '.account.email_verified')" != "true" ]]; then
+            echo "::warning::DigitalOcean account email is not verified; cluster creation may be rejected."
+          fi
+          if (( DROPLETS >= LIMIT )); then
+            echo "::error::Droplet limit reached ($DROPLETS/$LIMIT). Request a limit increase in DO Settings -> Account limits."
+            exit 1
+          fi
+
+      - name: Terraform Apply
+        if: ${{ github.event.inputs.action == 'apply' }}
+        env:
+          TF_VAR_digitalocean_token: ${{ github.event.inputs.do_token }}
+        run: |
+          export TF_VAR_cluster_name="${{ github.event.inputs.cluster_name }}"
+          export TF_VAR_region="${{ github.event.inputs.do_cluster_region }}"
+
+          # DigitalOcean: DOKS often returns 422 "region has insufficient capacity".
+          # A failed create leaves nothing in state, so retry in other regions.
+          echo "::group::Apply in $TF_VAR_region"
+          if terraform apply -auto-approve tfplan 2>&1 | tee apply.log; [[ ${PIPESTATUS[0]} -eq 0 ]]; then
+            echo "::endgroup::"
+            exit 0
+          fi
+          echo "::endgroup::"
+          if ! grep -q "insufficient capacity" apply.log; then
+            exit 1
+          fi
+
+          FALLBACK_REGIONS="nyc1 tor1 sfo3 ams3 fra1 lon1 blr1 sgp1 syd1"
+          for REGION in $FALLBACK_REGIONS; do
+            [[ "$REGION" == "$TF_VAR_region" ]] && continue
+            echo "No DOKS capacity in $TF_VAR_region right now, trying $REGION instead..."
+            export TF_VAR_region="$REGION"
+            echo "::group::Apply in $REGION"
+            if terraform apply -auto-approve 2>&1 | tee apply.log; [[ ${PIPESTATUS[0]} -eq 0 ]]; then
+              echo "::endgroup::"
+              echo "DOKS cluster created in region $REGION (the requested region had no capacity)."
+              exit 0
+            fi
+            echo "::endgroup::"
+            if ! grep -q "insufficient capacity" apply.log; then
+              exit 1
+            fi
+          done
+
+          echo "::error::Every region returned 'insufficient capacity'. This is an account restriction, not a region one: check the 'Check DigitalOcean account status' step, verify billing/payment method, and open a DigitalOcean support ticket to enable Kubernetes or raise limits."
+          exit 1
+
+        working-directory: ${{ steps.setdir.outputs.dir }}
+      # ==== Pre-destroy: clean up DO LoadBalancers and Volumes via DO API (no kubectl needed) ====
+      - name: Install doctl (DO pre-destroy cleanup)
+        if: ${{ github.event.inputs.action == 'destroy' }}
+        run: |
+          curl -sL https://github.com/digitalocean/doctl/releases/download/v1.97.0/doctl-1.97.0-linux-amd64.tar.gz | tar -xz
+          sudo mv doctl /usr/local/bin/
+          doctl auth init -t ${{ github.event.inputs.do_token }}
+
+      - name: Delete all DO LoadBalancers via API (DigitalOcean pre-destroy)
+        if: ${{ github.event.inputs.action == 'destroy' }}
+        run: |
+          echo "Fetching all LoadBalancers in your DO account..."
+          LB_IDS=$(doctl compute load-balancer list --format ID --no-header 2>/dev/null || true)
+          if [[ -z "$LB_IDS" ]]; then
+            echo "No LoadBalancers found, skipping."
+          else
+            echo "Deleting LoadBalancers: $LB_IDS"
+            for LB_ID in $LB_IDS; do
+              echo "Deleting LoadBalancer $LB_ID..."
+              doctl compute load-balancer delete "$LB_ID" --force
+            done
+            echo "⏳ Waiting 20s for DO to release LoadBalancers..."
+            sleep 20
+            echo "✅ All LoadBalancers deleted"
+          fi
+
+      - name: Delete all DO Block Storage Volumes via API (DigitalOcean pre-destroy)
+        if: ${{ github.event.inputs.action == 'destroy' }}
+        run: |
+          echo "Fetching all Block Storage Volumes in your DO account..."
+          VOL_IDS=$(doctl compute volume list --format ID --no-header 2>/dev/null || true)
+          if [[ -z "$VOL_IDS" ]]; then
+            echo "No Volumes found, skipping."
+          else
+            echo "Deleting Volumes: $VOL_IDS"
+            for VOL_ID in $VOL_IDS; do
+              echo "Deleting Volume $VOL_ID..."
+              doctl compute volume delete "$VOL_ID" --force || true
+            done
+            echo "✅ All Volumes deleted"
+          fi
+
+      # ==== Run Terraform destroy (plan was already created above) ====
+      - name: Terraform Destroy
+        if: ${{ github.event.inputs.action == 'destroy' }}
+        env:
+          TF_VAR_digitalocean_token: ${{ github.event.inputs.do_token }}
+        run: |
+          export TF_VAR_cluster_name="${{ github.event.inputs.cluster_name }}"
+          export TF_VAR_region="${{ github.event.inputs.do_cluster_region }}"
+          terraform apply -auto-approve tfplan
+
+        working-directory: ${{ steps.setdir.outputs.dir }}
+      # ==== Post-apply: print connect command (DigitalOcean) ====
+      - name: Install doctl (for DO connect command)
+        if: ${{ github.event.inputs.action == 'apply' }}
+        run: |
+          curl -sL https://github.com/digitalocean/doctl/releases/download/v1.97.0/doctl-1.97.0-linux-amd64.tar.gz | tar -xz
+          sudo mv doctl /usr/local/bin/
+
+      - name: Output DOKS cluster connect command
+        if: ${{ github.event.inputs.action == 'apply' }}
+        run: |
+          echo "============================================"
+          echo "  DOKS Cluster Connect Command"
+          echo "============================================"
+          echo "doctl auth init -t <YOUR_DO_TOKEN>"
+          echo "doctl kubernetes cluster kubeconfig save ${{ github.event.inputs.cluster_name }}"
+          echo "============================================"
+
+      - name: Cleanup
+        if: always()
+        run: |
+          rm -f tfplan
+          rm -f $HOME/gcp-key.json
+        working-directory: ${{ steps.setdir.outputs.dir }}

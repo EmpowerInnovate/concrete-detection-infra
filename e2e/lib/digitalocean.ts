@@ -2,7 +2,7 @@ import { expect, type Locator, type Page } from '@playwright/test';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { doCfg } from './config';
+import { digitaloceanCfg } from './config';
 import { sigv4 } from './aws';
 import { announce, waitForDoSignIn } from './signin';
 
@@ -27,16 +27,16 @@ export const SECRET_RE = /(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{43}(?![A-Za-z0-9+/=])/
 
 export function loadCredentials(): DoCredentials {
   try {
-    return JSON.parse(fs.readFileSync(doCfg.credentialsFile, 'utf8'));
+    return JSON.parse(fs.readFileSync(digitaloceanCfg.credentialsFile, 'utf8'));
   } catch {
     return {};
   }
 }
 
 export function saveCredentials(c: DoCredentials): void {
-  fs.mkdirSync(path.dirname(doCfg.credentialsFile), { recursive: true });
-  fs.writeFileSync(doCfg.credentialsFile, JSON.stringify(c, null, 2) + '\n', { mode: 0o600 });
-  fs.chmodSync(doCfg.credentialsFile, 0o600);
+  fs.mkdirSync(path.dirname(digitaloceanCfg.credentialsFile), { recursive: true });
+  fs.writeFileSync(digitaloceanCfg.credentialsFile, JSON.stringify(c, null, 2) + '\n', { mode: 0o600 });
+  fs.chmodSync(digitaloceanCfg.credentialsFile, 0o600);
 }
 
 // ---------------------------------------------------------------- checks (from this computer)
@@ -85,7 +85,7 @@ export async function spacesListBuckets(accessKey: string, secretKey: string, re
 }
 
 /** True if the Spaces key pair is accepted. */
-export async function spacesKeyWorks(c: DoCredentials, region = doCfg.region): Promise<boolean> {
+export async function spacesKeyWorks(c: DoCredentials, region = digitaloceanCfg.region): Promise<boolean> {
   if (!c.spacesAccessKey || !c.spacesSecretKey) return false;
   try {
     return (await spacesListBuckets(c.spacesAccessKey, c.spacesSecretKey, region)).ok;
@@ -155,7 +155,7 @@ const PANEL = 'https://cloud.digitalocean.com';
  * from the page as soon as DigitalOcean shows it. If a click doesn't land, the test asks you to do
  * that step by hand and still picks up the value automatically.
  */
-export class DoConsole {
+export class DigitalOceanConsole {
   constructor(readonly page: Page) {}
 
   async goto(urlPath: string): Promise<void> {
@@ -193,12 +193,12 @@ export class DoConsole {
   private async waitForValue<T>(pick: () => Promise<T | undefined>, help: string[], helpAfterMs = 20_000): Promise<T> {
     const start = Date.now();
     let announced = false;
-    while (Date.now() - start < doCfg.manualWaitMs + helpAfterMs) {
+    while (Date.now() - start < digitaloceanCfg.manualWaitMs + helpAfterMs) {
       const v = await pick();
       if (v) return v;
       if (!announced && Date.now() - start > helpAfterMs) {
         await this.page.bringToFront();
-        announce([...help, `The test reads the value from the page once it is shown. Waiting up to ${Math.round(doCfg.manualWaitMs / 60_000)} minutes...`]);
+        announce([...help, `The test reads the value from the page once it is shown. Waiting up to ${Math.round(digitaloceanCfg.manualWaitMs / 60_000)} minutes...`]);
         announced = true;
       }
       await this.page.waitForTimeout(2_000);
@@ -305,7 +305,7 @@ export class DoConsole {
     );
   }
 
-  // ---------------------------------------------------------------- delete (npm run do:credentials:destroy)
+  // ---------------------------------------------------------------- delete (npm run digitalocean:credentials:destroy)
 
   /**
    * Delete the row that contains `text` on the Tokens / Spaces Access Keys page. The control panel draws

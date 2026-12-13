@@ -2,7 +2,7 @@ import { expect, type Page, type Request } from '@playwright/test';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { azCfg } from './config';
+import { azureCfg } from './config';
 import { CLOUD_ENV_FILE } from './profile';
 import { waitForAzureSignIn } from './signin';
 
@@ -32,16 +32,16 @@ export type RoleName = keyof typeof ROLES;
 
 export function loadCredentials(): AzureCredentials {
   try {
-    return JSON.parse(fs.readFileSync(azCfg.credentialsFile, 'utf8'));
+    return JSON.parse(fs.readFileSync(azureCfg.credentialsFile, 'utf8'));
   } catch {
     return {};
   }
 }
 
 export function saveCredentials(c: AzureCredentials): void {
-  fs.mkdirSync(path.dirname(azCfg.credentialsFile), { recursive: true });
-  fs.writeFileSync(azCfg.credentialsFile, JSON.stringify(c, null, 2) + '\n', { mode: 0o600 });
-  fs.chmodSync(azCfg.credentialsFile, 0o600);
+  fs.mkdirSync(path.dirname(azureCfg.credentialsFile), { recursive: true });
+  fs.writeFileSync(azureCfg.credentialsFile, JSON.stringify(c, null, 2) + '\n', { mode: 0o600 });
+  fs.chmodSync(azureCfg.credentialsFile, 0o600);
 }
 
 // ---------------------------------------------------------------- Azure APIs (from this computer)
@@ -56,7 +56,7 @@ export async function tenantOfSubscription(subscriptionId: string): Promise<stri
   const r = await fetch(`${ARM}/subscriptions/${subscriptionId}?api-version=2022-12-01`);
   const header = r.headers.get('www-authenticate') ?? '';
   const tenant = header.match(/authorization_uri="https:\/\/login\.(?:windows\.net|microsoftonline\.com)\/([0-9a-f-]{36})"/i)?.[1];
-  if (!tenant) throw new Error(`Could not find the tenant of subscription ${subscriptionId}. Check AZ_SUBSCRIPTION_ID, or set AZ_TENANT_ID.`);
+  if (!tenant) throw new Error(`Could not find the tenant of subscription ${subscriptionId}. Check AZURE_SUBSCRIPTION_ID, or set AZURE_TENANT_ID.`);
   return tenant;
 }
 
@@ -458,14 +458,14 @@ export class AzurePortal {
   }
 
   /**
-   * The subscription to use when AZ_SUBSCRIPTION_ID is not set: read from your Portal sign-in. Picks the
+   * The subscription to use when AZURE_SUBSCRIPTION_ID is not set: read from your Portal sign-in. Picks the
    * only Enabled subscription you can see, or the first Enabled one (by name) if there are several.
    */
   async discoverSubscription(): Promise<{ subscriptionId: string; tenantId: string; name: string; all: string[] }> {
     type Sub = { subscriptionId: string; tenantId: string; displayName: string; state: string };
     const blade = '#browse/Microsoft.Resources%2Fsubscriptions';
     const first = await this.userToken('management.azure.com', blade, '');
-    if (!first) throw new Error(`Could not read your subscriptions from the Azure Portal. Run \`npm run azure:auth\` and sign in, or set AZ_SUBSCRIPTION_ID in ${path.basename(CLOUD_ENV_FILE)}.`);
+    if (!first) throw new Error(`Could not read your subscriptions from the Azure Portal. Run \`npm run azure:auth\` and sign in, or set AZURE_SUBSCRIPTION_ID in ${path.basename(CLOUD_ENV_FILE)}.`);
     const tidOf = (t: string) => {
       try { return String(JSON.parse(Buffer.from(t.split('.')[1], 'base64url').toString('utf8')).tid); } catch { return ''; }
     };
@@ -496,7 +496,7 @@ export class AzurePortal {
     if (!pick) {
       throw new Error(
         subs.length
-          ? `No Enabled subscription for your account (${subs.map((x) => `${x.displayName}: ${x.state}`).join(', ')}). Re-enable one in the Portal, or set AZ_SUBSCRIPTION_ID in ${path.basename(CLOUD_ENV_FILE)}.`
+          ? `No Enabled subscription for your account (${subs.map((x) => `${x.displayName}: ${x.state}`).join(', ')}). Re-enable one in the Portal, or set AZURE_SUBSCRIPTION_ID in ${path.basename(CLOUD_ENV_FILE)}.`
           : `Azure lists no subscription for this account in any of its directories. If you just signed up, it can take a few minutes to appear - run again. ` +
             `Otherwise finish the sign-up (https://signup.azure.com) until the Portal's Subscriptions page shows one as Active.`,
       );

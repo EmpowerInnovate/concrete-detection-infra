@@ -53,7 +53,7 @@ use the wrong account.
 | What | File / folder | Example (`mahesh`) |
 | --- | --- | --- |
 | Shared settings (GitHub repo, browser) | `.env.<profile>` | `.env.mahesh` |
-| One cloud's settings | `.env.<profile>.<cloud>` | `.env.mahesh.aws`, `.env.mahesh.gcp`, `.env.mahesh.do`, `.env.mahesh.azure` |
+| One cloud's settings | `.env.<profile>.<cloud>` | `.env.mahesh.aws`, `.env.mahesh.gcp`, `.env.mahesh.digitalocean`, `.env.mahesh.azure` |
 | Cloud sign-ins (browser sessions) | `.auth/<profile>/` | `.auth/mahesh/aws-user.json` |
 | Keys, secrets, saved credentials | `output/<profile>/` | `output/mahesh/aws-credentials.json` |
 | Test report and failure screenshots | `playwright-report/<profile>/`, `test-results/<profile>/` | |
@@ -63,7 +63,7 @@ use the wrong account.
 - the **GitHub sign-in** (`.auth/github-user.json`)
 - the **GitHub repo and pipeline**
 
-Both accounts start the same "Deploy Kubernetes Cluster" workflow. Each run is given its own
+Both accounts start the same per-cloud workflow (`deploy-<cloud>-cluster.yaml`). Each run is given its own
 account's keys, so the workflow works on whichever account the inputs belong to.
 
 All of these files are gitignored: `.env.*` (except the `*.example` templates), `.profile`, `.auth/`
@@ -77,7 +77,7 @@ and `output/`.
 cd e2e
 cp .env.example        .env.mahesh          # shared settings
 cp .env.gcp.example    .env.mahesh.gcp      # only the clouds this person uses
-cp .env.do.example     .env.mahesh.do
+cp .env.digitalocean.example     .env.mahesh.digitalocean
 cp .env.azure.example  .env.mahesh.azure
 cp .env.aws.example    .env.mahesh.aws
 npm run use mahesh
@@ -89,7 +89,7 @@ profile's account**. That session is saved in `.auth/mahesh/` and reused afterwa
 ```bash
 npm run aws:all      # IAM user + access key + state bucket + EKS cluster
 npm run azure:all    # app + secret + roles + state storage + AKS cluster
-npm run do:all       # API token + Spaces key + state bucket + DOKS cluster
+npm run digitalocean:all       # API token + Spaces key + state bucket + DOKS cluster
 npm run gcp:all      # APIs + service account + key + state bucket + GKE cluster
 ```
 
@@ -108,7 +108,7 @@ name unique to the account.
 | **AWS** | nothing | IAM user and access key are created. State bucket → `crack-detection-tfstate-<AWS account ID>` |
 
 Names that only have to be unique **inside one account** can be the same in every profile, for
-example `CLUSTER_NAME`, `SA_ID`, `AWS_IAM_USER` and `AZ_SP_NAME`.
+example `GCP_CLUSTER_NAME`, `GCP_SERVICE_ACCOUNT_ID`, `AWS_IAM_USER` and `AZURE_SERVICE_PRINCIPAL_NAME`.
 
 ---
 
@@ -119,7 +119,7 @@ example `CLUSTER_NAME`, `SA_ID`, `AWS_IAM_USER` and `AZ_SP_NAME`.
 | **Globally unique names** (GCS buckets, S3 buckets, DO Spaces, Azure storage accounts) | A name one account uses is refused for every other account in the world | Default names include the project ID, account ID or subscription ID, so they never clash. Only set your own name if it is unique too |
 | **Which account the browser is signed in to** | One browser session = one account | Each profile has its own sign-ins in `.auth/<profile>/`. To sign in again: delete that profile's file, e.g. `rm .auth/mahesh/azure-user.json` |
 | **Saved keys and secrets** | Using one account's key on the other fails ("invalid key") | Each profile has its own `output/<profile>/`. Keys are checked before use and re-created if they no longer work |
-| **Several Azure directories** | One account can belong to more than one directory; the subscription is in only one of them | The test searches every directory and uses the Enabled subscription. With several subscriptions, set `AZ_SUBSCRIPTION_ID` |
+| **Several Azure directories** | One account can belong to more than one directory; the subscription is in only one of them | The test searches every directory and uses the Enabled subscription. With several subscriptions, set `AZURE_SUBSCRIPTION_ID` |
 | **New accounts need billing first** | Azure: no subscription until the free trial / Pay-As-You-Go sign-up is finished. GCP: billing must be linked to the project. AWS / DO: card added | One-time and by hand: payment details are never typed by the tests |
 | **Cloud limits and capacity** | New accounts have low quotas; some regions have no capacity | DO tries other regions automatically. For GCP CPU quota or an AWS vCPU limit, raise it in the console |
 | **DNS / domain for the app** | A DigitalOcean domain name can exist in only **one** DO account in the world | The app deploy uses the "DNS home" (`DNS_DO_TOKEN` in the Helm repo): DNS stays in one account while the cluster can be in any |

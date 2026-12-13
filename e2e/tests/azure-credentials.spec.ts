@@ -2,16 +2,16 @@ import path from 'node:path';
 import { CLOUD_ENV_FILE, PROFILE } from '../lib/profile';
 import { test, expect } from '@playwright/test';
 import fs from 'node:fs';
-import { azCfg } from '../lib/config';
+import { azureCfg } from '../lib/config';
 import {
   AzurePortal, ROLES, armToken, assignRole, defaultStorageAccount, ensureApp, registerStorageProvider, ensureStateBackend, expectValidCredentials,
   loadCredentials, newClientSecret, rolesOf, saveCredentials, storageAccountStatus, subscriptionState, tenantOfSubscription,
   type AzureCredentials, type RoleName,
 } from '../lib/azure';
-import { AZ_AUTH_FILE } from '../lib/paths';
+import { AZURE_AUTH_FILE } from '../lib/paths';
 
 /**
- * Azure credentials for the "Deploy Kubernetes Cluster" pipeline (provider = azure), all automatic:
+ * Azure credentials for the "Deploy Azure (AKS) Cluster" pipeline (deploy-azure-cluster.yaml), all automatic:
  *   1. App registration + service principal + client secret -> azure_client_id, azure_client_secret
  *   2. Contributor + User Access Administrator on the subscription
  *   3. Subscription is Enabled; Terraform state backend: resource group + storage account + "tfstate"
@@ -21,15 +21,15 @@ import { AZ_AUTH_FILE } from '../lib/paths';
  * signed-in session (Microsoft Graph for the app, Azure Resource Manager for the roles), so there is
  * nothing to click. If the session has expired you are asked to sign in - the only manual step.
  * Saved credentials (output/azure-credentials.json, gitignored) are reused while they still work.
- * A new secret replaces the older ones these tests made. AZ_NEW_SECRET=true always makes a new one.
+ * A new secret replaces the older ones these tests made. AZURE_NEW_SECRET=true always makes a new one.
  */
 
-test.skip(!azCfg.needed, 'Azure credentials run only with the npm run azure:* commands (AZ=1)');
+test.skip(!azureCfg.needed, 'Azure credentials run only with the npm run azure:* commands (AZURE=1)');
 test.describe.configure({ mode: 'serial' });
 
 /** Opens the Portal (your saved sign-in), runs `fn`, closes it. */
 async function withPortal<T>(browser: import('@playwright/test').Browser, fn: (az: AzurePortal) => Promise<T>): Promise<T> {
-  const context = await browser.newContext({ storageState: fs.existsSync(AZ_AUTH_FILE) ? AZ_AUTH_FILE : undefined });
+  const context = await browser.newContext({ storageState: fs.existsSync(AZURE_AUTH_FILE) ? AZURE_AUTH_FILE : undefined });
   try {
     return await fn(new AzurePortal(await context.newPage()));
   } finally {
@@ -37,27 +37,27 @@ async function withPortal<T>(browser: import('@playwright/test').Browser, fn: (a
   }
 }
 
-const expiryDays = () => Number(azCfg.secretExpiry.match(/\d+/)?.[0] ?? 180);
+const expiryDays = () => Number(azureCfg.secretExpiry.match(/\d+/)?.[0] ?? 180);
 
 test('1. app registration + service principal + client secret (reused if the secret still works, else created)', async ({ browser }) => {
   test.setTimeout(20 * 60_000);
-  // Subscription: AZ_SUBSCRIPTION_ID, else the one saved last time, else found from your Portal sign-in.
-  let subscriptionId = azCfg.subscriptionId || loadCredentials().subscriptionId || '';
+  // Subscription: AZURE_SUBSCRIPTION_ID, else the one saved last time, else found from your Portal sign-in.
+  let subscriptionId = azureCfg.subscriptionId || loadCredentials().subscriptionId || '';
   if (!subscriptionId) {
     const found = await withPortal(browser, (az) => az.discoverSubscription());
     subscriptionId = found.subscriptionId;
     console.log(
-      `AZ_SUBSCRIPTION_ID is not set - using your subscription "${found.name}" (${subscriptionId}).` +
-        (found.all.length > 1 ? ` Others: ${found.all.slice(1).join(', ')} - set AZ_SUBSCRIPTION_ID in ${path.basename(CLOUD_ENV_FILE)} to pick another.` : ''),
+      `AZURE_SUBSCRIPTION_ID is not set - using your subscription "${found.name}" (${subscriptionId}).` +
+        (found.all.length > 1 ? ` Others: ${found.all.slice(1).join(', ')} - set AZURE_SUBSCRIPTION_ID in ${path.basename(CLOUD_ENV_FILE)} to pick another.` : ''),
     );
   }
-  const tenantId = azCfg.tenantId || (await tenantOfSubscription(subscriptionId));
-  let creds: AzureCredentials = { ...loadCredentials(), subscriptionId, tenantId, appName: azCfg.appName };
+  const tenantId = azureCfg.tenantId || (await tenantOfSubscription(subscriptionId));
+  let creds: AzureCredentials = { ...loadCredentials(), subscriptionId, tenantId, appName: azureCfg.appName };
   console.log(`Subscription ${subscriptionId}, tenant ${tenantId}.`);
 
-  const sameApp = loadCredentials().appName === azCfg.appName && loadCredentials().subscriptionId === subscriptionId;
-  if (!azCfg.newSecret && sameApp && (await armToken(creds))) {
-    console.log(`Reusing service principal "${azCfg.appName}" (${creds.clientId}) - its saved secret still works.`);
+  const sameApp = loadCredentials().appName === azureCfg.appName && loadCredentials().subscriptionId === subscriptionId;
+  if (!azureCfg.newSecret && sameApp && (await armToken(creds))) {
+    console.log(`Reusing service principal "${azureCfg.appName}" (${creds.clientId}) - its saved secret still works.`);
     saveCredentials(creds);
     return;
   }
@@ -69,9 +69,9 @@ test('1. app registration + service principal + client secret (reused if the sec
       if (!t) throw new Error('Could not get your Microsoft Graph session from the Azure Portal. Run `npm run azure:auth` and sign in, then try again.');
       return t;
     });
-    const { app, created } = await test.step(`App registration + service principal "${azCfg.appName}"`, async () => {
-      const r = await ensureApp(token, azCfg.appName);
-      console.log(r.created ? `Registered app "${azCfg.appName}" (${r.app.appId}) and its service principal.` : `App "${azCfg.appName}" (${r.app.appId}) exists - reusing it.`);
+    const { app, created } = await test.step(`App registration + service principal "${azureCfg.appName}"`, async () => {
+      const r = await ensureApp(token, azureCfg.appName);
+      console.log(r.created ? `Registered app "${azureCfg.appName}" (${r.app.appId}) and its service principal.` : `App "${azureCfg.appName}" (${r.app.appId}) exists - reusing it.`);
       return r;
     });
     const secret = await test.step(`New client secret (${expiryDays()} days), older test secrets removed`, () => newClientSecret(token, app, expiryDays()));
@@ -81,7 +81,7 @@ test('1. app registration + service principal + client secret (reused if the sec
       // A new app/secret can take a minute or two before Entra ID accepts it.
       await expect.poll(async () => !!(await armToken(creds)), { timeout: created ? 300_000 : 180_000, intervals: [10_000] }).toBe(true);
     });
-    console.log(`Saved service principal ${app.appId} and its new secret to ${azCfg.credentialsFile}`);
+    console.log(`Saved service principal ${app.appId} and its new secret to ${azureCfg.credentialsFile}`);
   });
 });
 
@@ -144,7 +144,7 @@ test('3. subscription is Enabled, Terraform state storage (created if missing)',
     ).toBe('Enabled');
   });
 
-  const name = azCfg.storageAccount || creds.storageAccount || defaultStorageAccount(creds.subscriptionId!);
+  const name = azureCfg.storageAccount || creds.storageAccount || defaultStorageAccount(creds.subscriptionId!);
   await test.step(`Storage account "${name}" is ours or free`, async () => {
     expect(name, 'storage account names are 3-24 lowercase letters/digits').toMatch(/^[a-z0-9]{3,24}$/);
     // A new subscription needs the Storage provider registered, and roles assigned a moment ago take a
@@ -157,7 +157,7 @@ test('3. subscription is Enabled, Terraform state storage (created if missing)',
       status = await storageAccountStatus(t!.token, creds.subscriptionId!, name);
     }
     expect(status, `Azure did not answer whether "${name}" is free - run again in a few minutes.`).not.toBe('unknown');
-    expect(status, `Storage account name "${name}" is taken by someone else. Set another one in AZ_STORAGE_ACCOUNT.`).not.toBe('taken');
+    expect(status, `Storage account name "${name}" is taken by someone else. Set another one in AZURE_STORAGE_ACCOUNT.`).not.toBe('taken');
     console.log(status === 'ours' ? `  Storage account "${name}" exists in this subscription - reusing it.` : `  Storage account name "${name}" is free.`);
   });
 
@@ -166,7 +166,7 @@ test('3. subscription is Enabled, Terraform state storage (created if missing)',
     // A role assigned a moment ago can take a few minutes to apply - retry while Azure says "not authorized".
     for (let i = 1; ; i++) {
       try {
-        const r = await ensureStateBackend(t!.token, creds.subscriptionId!, name, azCfg.stateResourceGroup, azCfg.location);
+        const r = await ensureStateBackend(t!.token, creds.subscriptionId!, name, azureCfg.stateResourceGroup, azureCfg.location);
         group = r.group;
         console.log(r.created.length ? `Created ${r.created.join(', ')} (in ${group}).` : `Storage account "${name}" (${group}) and its "tfstate" container exist - reusing them.`);
         return;

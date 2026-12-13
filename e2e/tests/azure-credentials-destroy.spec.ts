@@ -1,11 +1,11 @@
 import { test, expect } from '@playwright/test';
 import fs from 'node:fs';
-import { azCfg } from '../lib/config';
+import { azureCfg } from '../lib/config';
 import {
   AzurePortal, aksClusters, deleteApp, findApp, loadCredentials, removeRoleAssignments, saveCredentials, servicePrincipalId,
   tenantOfSubscription,
 } from '../lib/azure';
-import { AZ_AUTH_FILE } from '../lib/paths';
+import { AZURE_AUTH_FILE } from '../lib/paths';
 
 /**
  * npm run azure:credentials:destroy - deletes the Azure credentials, all automatic, but NOT the state storage:
@@ -19,19 +19,19 @@ import { AZ_AUTH_FILE } from '../lib/paths';
  * FORCE_CREDENTIALS_DESTROY=true.
  */
 
-test.skip(process.env.AZ_DESTROY !== '1', 'Runs only with npm run azure:credentials:destroy');
+test.skip(process.env.AZURE_DESTROY !== '1', 'Runs only with npm run azure:credentials:destroy');
 
-test(`delete service principal "${azCfg.appName}" and its roles (the state storage is kept)`, async ({ browser }) => {
+test(`delete service principal "${azureCfg.appName}" and its roles (the state storage is kept)`, async ({ browser }) => {
   test.setTimeout(20 * 60_000);
   const saved = loadCredentials();
-  const name = azCfg.appName;
+  const name = azureCfg.appName;
 
-  const context = await browser.newContext({ storageState: fs.existsSync(AZ_AUTH_FILE) ? AZ_AUTH_FILE : undefined });
+  const context = await browser.newContext({ storageState: fs.existsSync(AZURE_AUTH_FILE) ? AZURE_AUTH_FILE : undefined });
   const az = new AzurePortal(await context.newPage());
   try {
-    // Subscription: AZ_SUBSCRIPTION_ID, else the saved one, else found from your Portal sign-in.
-    const subscriptionId = azCfg.subscriptionId || saved.subscriptionId || (await az.discoverSubscription()).subscriptionId;
-    const tenantId = azCfg.tenantId || saved.tenantId || (await tenantOfSubscription(subscriptionId));
+    // Subscription: AZURE_SUBSCRIPTION_ID, else the saved one, else found from your Portal sign-in.
+    const subscriptionId = azureCfg.subscriptionId || saved.subscriptionId || (await az.discoverSubscription()).subscriptionId;
+    const tenantId = azureCfg.tenantId || saved.tenantId || (await tenantOfSubscription(subscriptionId));
     // Keep only what describes the state storage.
     const keep = { subscriptionId, tenantId, storageAccount: saved.storageAccount, stateResourceGroup: saved.stateResourceGroup };
 

@@ -10,25 +10,25 @@ import { keyWorks } from '../lib/gcs';
  * By default (GITHUB_FORM=manual) the test opens the form, pre-fills it, puts the key on your
  * clipboard and WAITS for you to check the inputs and click "Run workflow"; GITHUB_FORM=auto submits it.
  *
- * Replaces the manual GitHub step: Actions → "Deploy Kubernetes Cluster" → Run workflow with
- * provider gcp, the project, and the single-line base64 key from the earlier tests.
+ * Replaces the manual GitHub step: Actions → "Deploy GCP (GKE) Cluster" (deploy-gcp-cluster.yaml) → Run workflow with
+ * the project, and the single-line base64 key from the earlier tests.
  * Then follows the run until the GKE cluster is created (or destroyed with CLUSTER_ACTION=destroy).
  * Only creates the cluster - deploying the app is a separate step.
  *
- * The key is the one npm run gcp:credentials just created for the cluster service account (SA_ID) - checked to
+ * The key is the one npm run gcp:credentials just created for the cluster service account (GCP_SERVICE_ACCOUNT_ID) - checked to
  * belong to that account and project, and to be accepted by Google - and it is filled into
  * gcp_sa_key_base64 by the test, never by hand.
  *
- * Runs only with CLUSTER=1 (npm run gcp:all / npm run gcp:cluster / npm run gcp:cluster:destroy).
+ * Runs only with GCP_CLUSTER=1 (npm run gcp:all / npm run gcp:cluster / npm run gcp:cluster:destroy).
  */
 
-test.skip(!clusterCfg.enabled, 'Cluster pipeline runs only with CLUSTER=1 (npm run gcp:all / npm run gcp:cluster)');
+test.skip(!clusterCfg.enabled, 'Cluster pipeline runs only with GCP_CLUSTER=1 (npm run gcp:all / npm run gcp:cluster)');
 
 test(`${clusterCfg.action} GKE cluster "${clusterCfg.clusterName}" with the deploy pipeline`, async ({ page }) => {
   test.setTimeout(clusterCfg.timeoutMs + githubCfg.manualWaitMs + 10 * 60_000);
 
-  const accountId = cfg.saId;
-  if (!cfg.isRealAccount) throw new Error(`Set SA_ID in ${path.basename(CLOUD_ENV_FILE)} to the cluster service account (made by npm run gcp:credentials).`);
+  const accountId = cfg.serviceAccountId;
+  if (!cfg.isRealAccount) throw new Error(`Set GCP_SERVICE_ACCOUNT_ID in ${path.basename(CLOUD_ENV_FILE)} to the cluster service account (made by npm run gcp:credentials).`);
   const b64File = keyFiles(accountId).b64;
   if (!fs.existsSync(b64File)) throw new Error(`${b64File} not found. Create the account and its key first: npm run gcp:credentials (or npm run gcp:all).`);
   const keyBase64 = fs.readFileSync(b64File, 'utf8').trim();
@@ -48,9 +48,8 @@ test(`${clusterCfg.action} GKE cluster "${clusterCfg.clusterName}" with the depl
   let runUrl = '';
 
   await test.step(`Start ${clusterCfg.workflowFile} in ${githubCfg.repo}`, async () => {
-    // Input ids from .github/workflows/deploy-kubernetes-cluster.yaml
+    // Input ids from .github/workflows/deploy-gcp-cluster.yaml
     const inputs: Record<string, string> = {
-      provider: 'gcp',
       action: clusterCfg.action,
       cluster_name: clusterCfg.clusterName,
       ...choiceInputs(),

@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
-import { AUTH_FILE, AWS_AUTH_FILE, AZ_AUTH_FILE, DO_AUTH_FILE, GITHUB_AUTH_FILE } from './paths';
+import { AUTH_FILE, AWS_AUTH_FILE, AZURE_AUTH_FILE, DIGITALOCEAN_AUTH_FILE, GITHUB_AUTH_FILE } from './paths';
 
 /**
  * Manual sign-in. Google and GitHub block scripted logins (CAPTCHA, 2FA, "browser not secure"),
@@ -109,7 +109,7 @@ export async function waitForDoSignIn(page: Page): Promise<boolean> {
   if (onDoPanel(page)) return false;
 
   if (headless()) {
-    throw new Error('DigitalOcean session expired or missing. Run `npm run do:auth` in e2e/ (or run with HEADLESS=false) and sign in.');
+    throw new Error('DigitalOcean session expired or missing. Run `npm run digitalocean:auth` in e2e/ (or run with HEADLESS=false) and sign in.');
   }
   await page.bringToFront();
   announce([
@@ -123,7 +123,7 @@ export async function waitForDoSignIn(page: Page): Promise<boolean> {
   );
   await page.waitForLoadState('domcontentloaded');
   console.log('DigitalOcean: signed in.');
-  await saveSession(page, DO_AUTH_FILE);
+  await saveSession(page, DIGITALOCEAN_AUTH_FILE);
   return true;
 }
 
@@ -152,7 +152,7 @@ export async function waitForAzureSignIn(page: Page): Promise<boolean> {
   await page.waitForURL((u) => u.hostname === 'portal.azure.com', { timeout: SIGN_IN_WAIT_MS });
   await page.waitForLoadState('domcontentloaded');
   console.log('Azure: signed in.');
-  await saveSession(page, AZ_AUTH_FILE);
+  await saveSession(page, AZURE_AUTH_FILE);
   return true;
 }
 

@@ -8,10 +8,10 @@ export const AUTH_FILE = path.join(AUTH_DIR, 'gcp-user.json');
 export const GITHUB_AUTH_FILE = path.join(__dirname, '..', '.auth', 'github-user.json');
 
 /** Saved DigitalOcean session (cookies), used to create the API token and Spaces key. Gitignored - never commit it. */
-export const DO_AUTH_FILE = path.join(AUTH_DIR, 'do-user.json');
+export const DIGITALOCEAN_AUTH_FILE = path.join(AUTH_DIR, 'digitalocean-user.json');
 
 /** Saved Azure Portal session (cookies + local storage). Gitignored - never commit it. */
-export const AZ_AUTH_FILE = path.join(AUTH_DIR, 'azure-user.json');
+export const AZURE_AUTH_FILE = path.join(AUTH_DIR, 'azure-user.json');
 
 /** Saved AWS Console session (cookies + local storage). Gitignored - never commit it. */
 export const AWS_AUTH_FILE = path.join(AUTH_DIR, 'aws-user.json');

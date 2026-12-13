@@ -6,7 +6,7 @@ import path from 'node:path';
  * subscription, AWS account). Each profile has its own files, so two people's accounts never mix:
  *
  *   .env.<profile>              shared settings (GitHub repo, browser)
- *   .env.<profile>.<cloud>      that cloud's settings (gcp | do | azure | aws)
+ *   .env.<profile>.<cloud>      that cloud's settings (gcp | digitalocean | azure | aws)
  *   .auth/<profile>/            that profile's cloud sign-ins
  *   output/<profile>/           that profile's keys, secrets and saved credentials
  *
@@ -39,15 +39,15 @@ if (PROFILE && !/^[A-Za-z0-9_-]+$/.test(PROFILE)) {
 export function knownProfiles(): string[] {
   const names = new Set<string>();
   for (const f of fs.readdirSync(root)) {
-    const m = f.match(/^\.env\.([A-Za-z0-9_-]+)(?:\.(gcp|do|azure|aws))?$/);
-    if (m && m[1] !== 'example' && !['gcp', 'do', 'azure', 'aws'].includes(m[1])) names.add(m[1]);
+    const m = f.match(/^\.env\.([A-Za-z0-9_-]+)(?:\.(gcp|digitalocean|azure|aws))?$/);
+    if (m && m[1] !== 'example' && !['gcp', 'digitalocean', 'azure', 'aws'].includes(m[1])) names.add(m[1]);
   }
   return [...names].sort();
 }
 
-/** Which cloud this command is for (the npm commands set DO_ONLY / AZ_ONLY / AWS_ONLY; anything else is GCP). */
-export const CLOUD: 'gcp' | 'do' | 'azure' | 'aws' =
-  process.env.DO_ONLY === '1' ? 'do' : process.env.AZ_ONLY === '1' ? 'azure' : process.env.AWS_ONLY === '1' ? 'aws' : 'gcp';
+/** Which cloud this command is for (the npm commands set DIGITALOCEAN_ONLY / AZURE_ONLY / AWS_ONLY; anything else is GCP). */
+export const CLOUD: 'gcp' | 'digitalocean' | 'azure' | 'aws' =
+  process.env.DIGITALOCEAN_ONLY === '1' ? 'digitalocean' : process.env.AZURE_ONLY === '1' ? 'azure' : process.env.AWS_ONLY === '1' ? 'aws' : 'gcp';
 
 if (!PROFILE) {
   const known = knownProfiles();

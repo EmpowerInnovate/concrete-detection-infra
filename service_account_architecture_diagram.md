@@ -69,7 +69,7 @@ sequenceDiagram
     participant CreationWF as Workflow: Setup GCP Service Account
     participant MainSA as Main Admin Service Account
     participant TargetSA as Target Deployment Service Account
-    participant ClusterWF as Workflow: Deploy Kubernetes Cluster
+    participant ClusterWF as Workflow: Deploy GCP (GKE) Cluster
     participant GCPProject as GCP Target Project
 
     Note over Developer, GCPProject: STEP 1: Service Account & Role Provisioning
@@ -109,7 +109,7 @@ Used by **`setup-gcp-service-account.yaml`** to perform administrative bootstrap
 ---
 
 ### **Level 2: Target Deployment Service Account**
-Created dynamically (e.g., `crack-detection-1`, `crack-detection-3`) and used by **`deploy-kubernetes-cluster.yaml`** for routine infrastructure provisioning and app deployment.
+Created dynamically (e.g., `crack-detection-1`, `crack-detection-3`) and used by **`deploy-gcp-cluster.yaml`** for routine infrastructure provisioning and app deployment.
 
 | Full Role Display Name | GCP Technical Identifier | Purpose & Access Scope |
 | :--- | :--- | :--- |
@@ -136,7 +136,7 @@ No Owner, no Service Account Admin, no Service Account Key Admin.
 
 | Command (run from `e2e/`) | What it does |
 | :--- | :--- |
-| `npm run gcp:all` | Turns on the required APIs, creates or reuses the service account (`SA_ID` in `e2e/.env.gcp`) with the 5 roles, creates a **new JSON key every run** (older keys the test made are deleted), writes the single-line base64, creates the Terraform state bucket if missing, then starts **Deploy Kubernetes Cluster** with that key filled in and follows it until the GKE cluster is ready. |
+| `npm run gcp:all` | Turns on the required APIs, creates or reuses the service account (`GCP_SERVICE_ACCOUNT_ID` in `e2e/.env.<profile>.gcp`) with the 5 roles, creates a **new JSON key every run** (older keys the test made are deleted), writes the single-line base64, creates the Terraform state bucket if missing, then starts **Deploy GCP (GKE) Cluster** with that key filled in and follows it until the GKE cluster is ready. |
 | `npm run gcp:credentials` | Only the account, roles, key and bucket (no cluster). `npm run gcp:cluster` then creates the cluster with that key. |
 | `npm run gcp:cluster:destroy` | Deletes the GKE cluster with the same pipeline (`action = destroy`). |
 | `npm run gcp:credentials:destroy` | After the cluster is gone: removes the service account's 5 role bindings, deletes the account (and so all its keys) and the local key files. The state bucket is kept; `npm run gcp:all` creates everything again. |

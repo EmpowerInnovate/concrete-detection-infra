@@ -1,0 +1,397 @@
+name: Deploy GCP (GKE) Cluster
+
+# ===========================================================
+# Creates (action = apply) or deletes (action = destroy) the GCP (GKE) cluster
+# with the Terraform in ./gcp-cluster.
+# Inputs: the cluster service account key as single-line base64 (gcp_sa_key_base64), project,
+# state bucket and zone. Filled in by the e2e tests: cd e2e && npm run gcp:all (or gcp:cluster).
+# By hand: base64 -w 0 key.json (Linux) | base64 -i key.json | tr -d '\n' (Mac).
+# One pipeline per cloud: deploy-gcp-cluster.yaml, deploy-digitalocean-cluster.yaml,
+# deploy-azure-cluster.yaml, deploy-aws-cluster.yaml.
+# ===========================================================
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "Apply = create cluster | Destroy = delete cluster"
+        required: true
+        default: "apply"
+        type: choice
+        options:
+          - apply
+          - destroy
+
+      cluster_name:
+        description: "Cluster name (GKE)"
+        required: false
+        default: "crack-detection-cluster"
+        type: string
+
+      gcp_account_name:
+        description: "[GCP] Account Name for logging / verification"
+        required: false
+        default: "maheshrajannan"
+        type: choice
+        options:
+          - maheshrajannan
+          - empowerinnovate
+          - custom
+
+      gcp_custom_account_name:
+        description: "[GCP] Custom Account Name (used only if Account Name above is set to 'custom')"
+        required: false
+        type: string
+
+      gcp_project_id:
+        description: "[GCP] Your GCP project ID  e.g. my-project-123"
+        required: false
+        type: string
+
+      gcp_sa_key_base64:
+        description: "[GCP] SA key base64 single-line. Linux: base64 -w 0 key.json | Mac: base64 -i key.json | tr -d '\\n'"
+        required: false
+        type: string
+
+      gcp_backend_bucket:
+        description: "[GCP] GCS bucket name for Terraform backend"
+        required: false
+        default: "crack-detection-terraform"
+        type: choice
+        options:
+          - crack-detection-terraform
+          - crack-detection-terraform-1
+          - custom
+
+      gcp_custom_backend_bucket:
+        description: "[GCP] Custom GCS bucket name (used only if GCS bucket name above is set to 'custom')"
+        required: false
+        type: string
+
+      gcp_cluster_zone:
+        description: "[GCP] Zone for the GKE cluster  e.g. us-central1-a"
+        required: false
+        default: "us-central1-a"
+        type: string
+
+jobs:
+  provision-cluster:
+    name: Provision GCP (GKE) Cluster
+    runs-on: ubuntu-latest
+    env:
+      # registry.terraform.io sometimes answers slowly ("Client.Timeout exceeded while awaiting headers"
+      # in terraform init): wait longer than the default 10 s and retry it more often.
+      TF_REGISTRY_CLIENT_TIMEOUT: "60"
+      TF_REGISTRY_DISCOVERY_RETRY: "5"
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Print input parameters
+        run: |
+          echo "================================================"
+          echo "  Pipeline Input Parameters (GCP (GKE))"
+          echo "================================================"
+          echo "  action                  : ${{ github.event.inputs.action }}"
+          echo "  cluster_name            : ${{ github.event.inputs.cluster_name }}"
+          echo "  gcp_account_name        : ${{ github.event.inputs.gcp_account_name }}"
+          echo "  gcp_custom_account_name : ${{ github.event.inputs.gcp_custom_account_name }}"
+          echo "  gcp_project_id          : ${{ github.event.inputs.gcp_project_id }}"
+          echo "  gcp_sa_key_base64       : ${{ github.event.inputs.gcp_sa_key_base64 != '' && 'provided' || 'NOT provided' }}"
+          echo "  gcp_backend_bucket      : ${{ github.event.inputs.gcp_backend_bucket }}"
+          echo "  gcp_custom_backend_bucket: ${{ github.event.inputs.gcp_custom_backend_bucket }}"
+          echo "  gcp_cluster_zone        : ${{ github.event.inputs.gcp_cluster_zone }}"
+          echo "================================================"
+
+      - name: Print Account & Target Info (GCP)
+        run: |
+          ACCT="${{ github.event.inputs.gcp_account_name }}"
+          if [ "$ACCT" = "custom" ]; then
+            ACCT="${{ github.event.inputs.gcp_custom_account_name }}"
+          fi
+          if [ -z "$ACCT" ]; then
+            ACCT="maheshrajannan"
+          fi
+          RAW_KEY="${{ github.event.inputs.gcp_sa_key_base64 }}"
+          if [ -n "$RAW_KEY" ]; then
+            KEY_15="${RAW_KEY:0:15}"
+            SPACED_15=$(echo "$KEY_15" | sed 's/./& /g')
+          else
+            SPACED_15="NOT provided"
+          fi
+          echo "======================================================"
+          echo " Target GCP Account Name: $ACCT"
+          echo " GCP Project ID:          ${{ github.event.inputs.gcp_project_id }}"
+          echo " SA Key Preview (15 chars): $SPACED_15"
+          echo "======================================================"
+
+      - name: Validate required inputs
+        run: |
+          [[ -z "${{ github.event.inputs.gcp_project_id }}" ]]  && echo "ERROR: gcp_project_id is required"  && exit 1
+          [[ -z "${{ github.event.inputs.gcp_sa_key_base64 }}" ]] && echo "ERROR: gcp_sa_key_base64 is required" && exit 1
+          [[ -z "${{ github.event.inputs.gcp_backend_bucket }}" ]] && echo "ERROR: gcp_backend_bucket is required" && exit 1
+          echo "GCP inputs validated."
+
+      - name: Set working directory
+        id: setdir
+        run: |
+          echo "dir=./gcp-cluster" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.7.0
+
+      # registry.terraform.io sometimes times out or answers 502/503 for a few minutes. tf-init runs
+      # `terraform init` and, only for such registry/network errors, waits and tries again (4 tries,
+      # 30/60/90 s apart). Any other init error fails at once, as before.
+      - name: Install tf-init (terraform init with retries)
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          cat > "$HOME/.local/bin/tf-init" <<'EOS'
+          #!/usr/bin/env bash
+          set -o pipefail
+          log=$(mktemp)
+          for i in 1 2 3 4; do
+            terraform init "$@" 2>&1 | tee "$log"
+            code=$?
+            if [ "$code" -eq 0 ]; then rm -f "$log"; exit 0; fi
+            if [ "$i" -lt 4 ] && grep -Eqi 'registry\.terraform\.io|releases\.hashicorp\.com|Bad Gateway|Service Unavailable|Gateway Time-?out|Client\.Timeout|TLS handshake timeout|connection reset|i/o timeout' "$log"; then
+              echo "::warning::terraform init: the Terraform registry did not answer (try $i of 4) - retrying in $((i * 30)) s..."
+              sleep $((i * 30))
+              continue
+            fi
+            rm -f "$log"; exit "$code"
+          done
+          EOS
+          chmod +x "$HOME/.local/bin/tf-init"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      # ==== GCP Auth ====
+      - name: Decode and authenticate to GCP
+        env:
+          GCP_SA_KEY_BASE64: ${{ github.event.inputs.gcp_sa_key_base64 }}
+        run: |
+          if [ -n "$GCP_SA_KEY_BASE64" ]; then
+            KEY_15="${GCP_SA_KEY_BASE64:0:15}"
+            SPACED_15=$(echo "$KEY_15" | sed 's/./& /g')
+            echo "First 15 characters of provided SA key token (raw): ${KEY_15}"
+            echo "First 15 characters of provided SA key token (spaced): ${SPACED_15}"
+          else
+            echo "No custom base64 SA key provided in input. Using default secrets."
+          fi
+          echo "$GCP_SA_KEY_BASE64" | tr -d '\n' | base64 -d > $HOME/gcp-key.json
+          gcloud auth activate-service-account --key-file=$HOME/gcp-key.json
+          gcloud config set project ${{ github.event.inputs.gcp_project_id }}
+          echo "GOOGLE_APPLICATION_CREDENTIALS=$HOME/gcp-key.json" >> $GITHUB_ENV
+
+      - name: Install gke-gcloud-auth-plugin
+        run: |
+          if command -v gke-gcloud-auth-plugin >/dev/null; then
+            echo "gke-gcloud-auth-plugin is already installed."
+          else
+            # apt-key no longer exists on Ubuntu 24.04 (ubuntu-latest): store Google's signing key
+            # with gpg --dearmor instead, at the keyring path the apt source refers to.
+            curl -fsSL https://packages.cloud.google.com/apt/doc/apt-key.gpg \
+              | sudo gpg --batch --yes --dearmor -o /usr/share/keyrings/cloud.google.gpg
+            echo "deb [signed-by=/usr/share/keyrings/cloud.google.gpg] https://packages.cloud.google.com/apt cloud-sdk main" \
+              | sudo tee /etc/apt/sources.list.d/google-cloud-sdk.list
+            sudo apt-get update -y
+            sudo apt-get install -y google-cloud-cli-gke-gcloud-auth-plugin
+          fi
+          gke-gcloud-auth-plugin --version
+
+      # ==== Terraform Init ====
+      - name: Terraform Init (GCP)
+        run: |
+          BUCKET="${{ github.event.inputs.gcp_backend_bucket }}"
+          if [ "$BUCKET" = "custom" ]; then
+            BUCKET="${{ github.event.inputs.gcp_custom_backend_bucket }}"
+          fi
+          if [ -z "$BUCKET" ]; then
+            BUCKET="crack-detection-terraform"
+          fi
+          CLUSTER_NAME="${{ github.event.inputs.cluster_name }}"
+          if [ -z "$CLUSTER_NAME" ]; then
+            CLUSTER_NAME="crack-detection-cluster"
+          fi
+          PROJECT="${{ github.event.inputs.gcp_project_id }}"
+          ZONE="${{ github.event.inputs.gcp_cluster_zone }}"
+          LOCATION="${ZONE%-*}"          # us-central1-a -> us-central1
+          LOCATION="${LOCATION:-us-central1}"
+
+          # GCS bucket names are global. Make sure the state bucket exists in THIS project and the
+          # service account can use it, instead of failing later with a 403 from terraform init.
+          bucket_state() {   # prints: ok | missing | forbidden
+            local out
+            if out=$(gcloud storage buckets describe "gs://$1" --project "$PROJECT" --format='value(name)' 2>&1); then
+              echo ok
+            elif grep -qiE '404|not found|does not exist' <<<"$out"; then
+              echo missing
+            else
+              echo forbidden
+            fi
+          }
+          create_bucket() {
+            echo "Creating state bucket gs://$1 in project $PROJECT ($LOCATION)..."
+            gcloud storage buckets create "gs://$1" --project "$PROJECT" --location "$LOCATION" \
+              --uniform-bucket-level-access --public-access-prevention
+            gcloud storage buckets update "gs://$1" --versioning
+          }
+
+          STATE=$(bucket_state "$BUCKET")
+          echo "State bucket gs://$BUCKET: $STATE"
+          if [ "$STATE" = "missing" ]; then
+            create_bucket "$BUCKET"
+          elif [ "$STATE" = "forbidden" ]; then
+            # The name belongs to another project (or this account has no access to it). Use a bucket
+            # named after this project instead - always the same name, so apply and destroy agree.
+            FALLBACK="${PROJECT}-terraform-state"
+            echo "::warning::gs://$BUCKET is not usable by this service account in project $PROJECT (it belongs to another project, or the account lacks storage access). Using gs://$FALLBACK instead. To use your own name, set gcp_backend_bucket=custom and gcp_custom_backend_bucket=<unique name>."
+            BUCKET="$FALLBACK"
+            case "$(bucket_state "$BUCKET")" in
+              ok) echo "gs://$BUCKET exists - using it." ;;
+              missing) create_bucket "$BUCKET" ;;
+              *) echo "::error::Cannot use gs://$BUCKET either. Give the service account the Storage Admin role on project $PROJECT."; exit 1 ;;
+            esac
+          fi
+
+          echo "Initializing Terraform GCS backend with bucket=$BUCKET and prefix=gke/$CLUSTER_NAME"
+          tf-init -input=false -backend-config="bucket=$BUCKET" -backend-config="prefix=gke/$CLUSTER_NAME"
+        working-directory: ${{ steps.setdir.outputs.dir }}
+
+      # ==== Terraform Plan / Apply / Destroy ====
+      - name: Terraform Validate
+        run: terraform validate
+        working-directory: ${{ steps.setdir.outputs.dir }}
+
+      - name: Terraform Plan
+        run: |
+          export TF_VAR_project_id="${{ github.event.inputs.gcp_project_id }}"
+          export TF_VAR_cluster_name="${{ github.event.inputs.cluster_name }}"
+          export TF_VAR_zone="${{ github.event.inputs.gcp_cluster_zone }}"
+
+          if [[ "${{ github.event.inputs.action }}" == "apply" ]]; then
+            terraform plan -out=tfplan
+          else
+            terraform plan -destroy -out=tfplan
+          fi
+
+        working-directory: ${{ steps.setdir.outputs.dir }}
+      - name: Terraform Apply
+        if: ${{ github.event.inputs.action == 'apply' }}
+        run: |
+          export TF_VAR_project_id="${{ github.event.inputs.gcp_project_id }}"
+          export TF_VAR_cluster_name="${{ github.event.inputs.cluster_name }}"
+          export TF_VAR_zone="${{ github.event.inputs.gcp_cluster_zone }}"
+
+          terraform apply -auto-approve tfplan
+
+        working-directory: ${{ steps.setdir.outputs.dir }}
+      # ==== GCP: when the apply fails, print WHY GKE failed (Terraform only says "Failed to create cluster") ====
+      - name: Show GKE failure reason (GCP)
+        if: ${{ failure() && github.event.inputs.action == 'apply' }}
+        continue-on-error: true
+        run: |
+          PROJECT="${{ github.event.inputs.gcp_project_id }}"
+          ZONE="${{ github.event.inputs.gcp_cluster_zone }}"
+          NAME="${{ github.event.inputs.cluster_name }}"
+          echo "== Cluster status =="
+          gcloud container clusters describe "$NAME" --zone "$ZONE" --project "$PROJECT" \
+            --format="table(status,statusMessage)" 2>&1 || true
+          echo "== Recent GKE operations (errors) =="
+          gcloud container operations list --zone "$ZONE" --project "$PROJECT" --sort-by="~startTime" --limit=5 \
+            --format="table(name,operationType,status,statusMessage,error.message)" 2>&1 || true
+          OP=$(gcloud container operations list --zone "$ZONE" --project "$PROJECT" --sort-by="~startTime" --limit=1 --format="value(name)" 2>/dev/null)
+          [ -n "$OP" ] && gcloud container operations describe "$OP" --zone "$ZONE" --project "$PROJECT" \
+            --format="yaml(status,statusMessage,error,clusterConditions,nodepoolConditions)" 2>&1 || true
+          echo "== Default compute service account (nodes use it) =="
+          PN=$(gcloud projects describe "$PROJECT" --format="value(projectNumber)" 2>/dev/null)
+          gcloud iam service-accounts describe "${PN}-compute@developer.gserviceaccount.com" --project "$PROJECT" \
+            --format="table(email,disabled)" 2>&1 || echo "::warning::The default compute service account ${PN}-compute@developer.gserviceaccount.com is missing or not visible - GKE nodes cannot start without it."
+
+      # ==== Pre-destroy: clean up GCP LoadBalancers and NEGs via Kubernetes controllers & gcloud ====
+      - name: GKE Pre-Destroy Cleanup (GCP)
+        if: ${{ github.event.inputs.action == 'destroy' }}
+        run: |
+          echo "Connecting to GKE cluster..."
+          gcloud container clusters get-credentials "${{ github.event.inputs.cluster_name }}" --zone "${{ github.event.inputs.gcp_cluster_zone }}" --project "${{ github.event.inputs.gcp_project_id }}" || true
+          
+          echo "Uninstalling helm charts and deleting ingresses/services to trigger resource cleanup..."
+          helm list -A -q | xargs -I {} helm uninstall {} || true
+          kubectl delete ingress --all --all-namespaces || true
+          kubectl delete svc --all --all-namespaces --field-selector metadata.name!=kubernetes || true
+          
+          echo "⏳ Waiting 60s for GCP Load Balancers and NEGs to be cleanly deleted by controllers..."
+          sleep 60
+          
+          echo "Deleting any leftover NEGs..."
+          ZONE="${{ github.event.inputs.gcp_cluster_zone }}"
+          PROJECT="${{ github.event.inputs.gcp_project_id }}"
+          NEGS=$(gcloud compute network-endpoint-groups list --zone="$ZONE" --project="$PROJECT" --format="value(name)" 2>/dev/null || true)
+          if [[ -n "$NEGS" ]]; then
+            echo "Leftover NEGs found: $NEGS"
+            for NEG in $NEGS; do
+              # Try to delete associated backend service first if it exists
+              gcloud compute backend-services delete "$NEG" --global --quiet --project="$PROJECT" || true
+              gcloud compute network-endpoint-groups delete "$NEG" --zone="$ZONE" --quiet --project="$PROJECT" || true
+            done
+          fi
+
+      # ==== Run Terraform destroy (plan was already created above) ====
+      - name: Terraform Destroy
+        if: ${{ github.event.inputs.action == 'destroy' }}
+        run: |
+          export TF_VAR_project_id="${{ github.event.inputs.gcp_project_id }}"
+          export TF_VAR_cluster_name="${{ github.event.inputs.cluster_name }}"
+          export TF_VAR_zone="${{ github.event.inputs.gcp_cluster_zone }}"
+          terraform apply -auto-approve tfplan
+
+        working-directory: ${{ steps.setdir.outputs.dir }}
+      # ==== Post-apply: print connect command (GCP) ====
+      - name: Output cluster connect command (GCP)
+        if: ${{ github.event.inputs.action == 'apply' }}
+        run: |
+          echo "============================================"
+          echo "  GKE Cluster Connect Command"
+          echo "============================================"
+          echo "gcloud container clusters get-credentials ${{ github.event.inputs.cluster_name }} --zone ${{ github.event.inputs.gcp_cluster_zone }} --project ${{ github.event.inputs.gcp_project_id }}"
+          echo "============================================"
+
+      # ==== Post-destroy: delete SSL certificates (GCP) ====
+      - name: Delete all SSL certificates
+        if: ${{ github.event.inputs.action == 'destroy' }}
+        run: |
+          GCP_PROJECT="${{ github.event.inputs.gcp_project_id }}"
+          echo "Fetching all SSL certificates..."
+          CERTS=$(gcloud compute ssl-certificates list --project=$GCP_PROJECT --format="value(name)" 2>/dev/null || true)
+          if [[ -z "$CERTS" ]]; then
+            echo "No SSL certificates found, nothing to delete."
+          else
+            echo "Deleting SSL certificates: $CERTS"
+            echo "$CERTS" | xargs -I {} gcloud compute ssl-certificates delete {} --project=$GCP_PROJECT --quiet
+            echo "All SSL certificates deleted."
+          fi
+
+      # ==== Post-destroy: delete static IP (GCP) ====
+      - name: Delete global static IP
+        if: ${{ github.event.inputs.action == 'destroy' }}
+        run: |
+          IP_NAME="concrete-detection-ip"
+          GCP_PROJECT="${{ github.event.inputs.gcp_project_id }}"
+          EXISTING_IP=$(gcloud compute addresses describe $IP_NAME --global --project=$GCP_PROJECT --format="value(address)" 2>/dev/null || true)
+          if [[ -n "$EXISTING_IP" ]]; then
+            echo "Deleting static IP '$IP_NAME' ($EXISTING_IP)..."
+            gcloud compute addresses delete $IP_NAME --global --project=$GCP_PROJECT --quiet
+            echo "Static IP deleted."
+          else
+            echo "Static IP '$IP_NAME' not found, skipping."
+          fi
+
+      - name: Cleanup
+        if: always()
+        run: |
+          rm -f tfplan
+          rm -f $HOME/gcp-key.json
+        working-directory: ${{ steps.setdir.outputs.dir }}

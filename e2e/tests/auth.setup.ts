@@ -1,7 +1,7 @@
 import { test as setup } from '@playwright/test';
 import fs from 'node:fs';
-import { awsCfg, azCfg, doCfg, gcpNotNeeded, githubCfg } from '../lib/config';
-import { AUTH_FILE, AWS_AUTH_FILE, AZ_AUTH_FILE, DO_AUTH_FILE, GITHUB_AUTH_FILE } from '../lib/paths';
+import { awsCfg, azureCfg, digitaloceanCfg, gcpNotNeeded, githubCfg } from '../lib/config';
+import { AUTH_FILE, AWS_AUTH_FILE, AZURE_AUTH_FILE, DIGITALOCEAN_AUTH_FILE, GITHUB_AUTH_FILE } from '../lib/paths';
 import { SIGN_IN_WAIT_MS, githubUser, saveSession, waitForAwsSignIn, waitForAzureSignIn, waitForDoSignIn, waitForGitHubSignIn, waitForGoogleSignIn } from '../lib/signin';
 
 /**
@@ -9,7 +9,7 @@ import { SIGN_IN_WAIT_MS, githubUser, saveSession, waitForAwsSignIn, waitForAzur
  * nothing is asked. Otherwise the terminal says "ACTION NEEDED", you sign in in the Chrome
  * window, and the session is saved for the real tests to reuse.
  *
- * `npm run gcp:auth` forces a fresh sign-in (FORCE_AUTH=1); `npm run do:auth` / `npm run azure:auth` / `npm run aws:auth` do the same for
+ * `npm run gcp:auth` forces a fresh sign-in (FORCE_AUTH=1); `npm run digitalocean:auth` / `npm run azure:auth` / `npm run aws:auth` do the same for
  * DigitalOcean / Azure / AWS, which are otherwise signed in to only when something has to be created there.
  */
 
@@ -30,7 +30,7 @@ setup('sign in to the Google Cloud Console', async ({ browser }) => {
 });
 
 setup('sign in to GitHub', async ({ browser }) => {
-  setup.skip(!githubCfg.needed, 'GitHub is only needed for the pipelines (CLUSTER=1)');
+  setup.skip(!githubCfg.needed, 'GitHub is only needed for the pipelines (GCP_CLUSTER=1)');
   setup.setTimeout(SIGN_IN_WAIT_MS + 2 * 60_000);
   const context = await browser.newContext({ storageState: savedState(GITHUB_AUTH_FILE) });
   const page = await context.newPage();
@@ -44,27 +44,27 @@ setup('sign in to GitHub', async ({ browser }) => {
 });
 
 setup('sign in to DigitalOcean', async ({ browser }) => {
-  setup.skip(!(doCfg.needed && process.env.FORCE_AUTH), 'DigitalOcean sign-in happens on demand (npm run do:auth forces it)');
+  setup.skip(!(digitaloceanCfg.needed && process.env.FORCE_AUTH), 'DigitalOcean sign-in happens on demand (npm run digitalocean:auth forces it)');
   setup.setTimeout(SIGN_IN_WAIT_MS + 2 * 60_000);
-  const context = await browser.newContext({ storageState: savedState(DO_AUTH_FILE) });
+  const context = await browser.newContext({ storageState: savedState(DIGITALOCEAN_AUTH_FILE) });
   const page = await context.newPage();
   await page.goto('https://cloud.digitalocean.com/', { waitUntil: 'domcontentloaded' });
   if (!(await waitForDoSignIn(page))) {
     console.log('DigitalOcean session is still valid - no sign-in needed.');
-    await saveSession(page, DO_AUTH_FILE);
+    await saveSession(page, DIGITALOCEAN_AUTH_FILE);
   }
   await context.close();
 });
 
 setup('sign in to the Azure Portal', async ({ browser }) => {
-  setup.skip(!(azCfg.needed && process.env.FORCE_AUTH), 'Azure sign-in happens on demand (npm run azure:auth forces it)');
+  setup.skip(!(azureCfg.needed && process.env.FORCE_AUTH), 'Azure sign-in happens on demand (npm run azure:auth forces it)');
   setup.setTimeout(SIGN_IN_WAIT_MS + 2 * 60_000);
-  const context = await browser.newContext({ storageState: savedState(AZ_AUTH_FILE) });
+  const context = await browser.newContext({ storageState: savedState(AZURE_AUTH_FILE) });
   const page = await context.newPage();
   await page.goto('https://portal.azure.com/', { waitUntil: 'domcontentloaded' });
   if (!(await waitForAzureSignIn(page))) {
     console.log('Azure session is still valid - no sign-in needed.');
-    await saveSession(page, AZ_AUTH_FILE);
+    await saveSession(page, AZURE_AUTH_FILE);
   }
   await context.close();
 });

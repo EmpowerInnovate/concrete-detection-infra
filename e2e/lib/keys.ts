@@ -41,10 +41,10 @@ export function expectValidKey(key: ServiceAccountKey, email: string) {
  *
  * Google only lets you download a key when it is created; an old key can't be downloaded again.
  * So an "old key" means a key file you still have. In order:
- *   1. `explicitFile` (SA_KEY_FILE, only with NEW_KEY=false), if set
+ *   1. `explicitFile` (GCP_SERVICE_ACCOUNT_KEY_FILE, only with GCP_NEW_KEY=false), if set
  *   2. output/<account>-key.json from an earlier run
  * A file is used only if it belongs to this account and the key is still active in the Console.
- * Otherwise (or with NEW_KEY=true) a new key is created and downloaded.
+ * Otherwise (or with GCP_NEW_KEY=true) a new key is created and downloaded.
  *
  * Writes output/<account>-key.json and output/<account>-key.json.b64 (single line).
  */
@@ -67,7 +67,7 @@ export async function createOrReuseJsonKey(gcp: GcpConsole, accountId: string, e
 
   let source = 'new' as KeySource;
   if (cfg.newKey) {
-    console.log('Creating a new key (NEW_KEY=true, the default); older keys this test made are deleted afterwards.');
+    console.log('Creating a new key (GCP_NEW_KEY=true, the default); older keys this test made are deleted afterwards.');
   } else {
     const candidates: [string | undefined, KeySource][] = [
       [explicitFile, 'existing file'],

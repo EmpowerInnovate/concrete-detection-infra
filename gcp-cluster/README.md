@@ -36,5 +36,5 @@ npm run gcp:cluster:destroy   # delete the GKE cluster
 npm run gcp:credentials:destroy        # then: delete the service account (roles, account, local key files); the bucket stays
 ```
 
-The cluster is created by the **Deploy Kubernetes Cluster** pipeline with that one service account's key (Kubernetes Engine Admin, Compute Admin, Service Account User, Storage Admin, DNS Administrator), see [service_account_architecture_diagram.md](../service_account_architecture_diagram.md).
+The cluster is created by the **Deploy GCP (GKE) Cluster** pipeline (`.github/workflows/deploy-gcp-cluster.yaml`) with that one service account's key (Kubernetes Engine Admin, Compute Admin, Service Account User, Storage Admin, DNS Administrator), see [service_account_architecture_diagram.md](../service_account_architecture_diagram.md).
 
