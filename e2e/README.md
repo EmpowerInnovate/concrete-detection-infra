@@ -5,9 +5,9 @@ These Playwright tests do the **manual steps** for this repo in a real Chrome wi
 | Cloud | What the tests do for you | Then |
 | --- | --- | --- |
 | **GCP (GKE)** | In the GCP Console: turn on the APIs, create or reuse **one** cluster service account with Kubernetes Engine Admin, Compute Admin, Service Account User, Storage Admin and DNS Administrator, create a **new JSON key every run** (older test-made keys deleted), encode it as single-line base64, and create the state bucket if missing | Start **Deploy GCP (GKE) Cluster** (`deploy-gcp-cluster.yaml`) with that key filled in, and follow the run |
-| **DigitalOcean (DOKS)** | In the DigitalOcean control panel: create or reuse an API token and a Spaces access key | Start **Deploy DigitalOcean (DOKS) Cluster** (`deploy-digitalocean-cluster.yaml`) with follow the run |
-| **Azure (AKS)** | In the Azure Portal: create or reuse the app registration (service principal), create a client secret, and give it **Contributor** + **User Access Administrator** on the subscription | Start **Deploy Azure (AKS) Cluster** (`deploy-azure-cluster.yaml`) with follow the run |
-| **AWS (EKS)** | In the AWS Console: create or reuse the deployer IAM user, give it **PowerUserAccess** + **IAMFullAccess**, and create an access key | Start **Deploy AWS (EKS) Cluster** (`deploy-aws-cluster.yaml`) with follow the run |
+| **DigitalOcean (DOKS)** | In the DigitalOcean control panel: create or reuse an API token and a Spaces access key, and create the Spaces state bucket if missing | Start **Deploy DigitalOcean (DOKS) Cluster** (`deploy-digitalocean-cluster.yaml`) with the token and Spaces key filled in, and follow the run |
+| **Azure (AKS)** | In the Azure Portal: create or reuse the app registration (service principal), create a client secret, and give it **Contributor** + **User Access Administrator** on the subscription, and create the state storage account if missing | Start **Deploy Azure (AKS) Cluster** (`deploy-azure-cluster.yaml`) with the app's ID and secret filled in, and follow the run |
+| **AWS (EKS)** | In the AWS Console: create or reuse the deployer IAM user, give it **PowerUserAccess** + **IAMFullAccess**, create an access key, and create the S3 state bucket and lock table if missing | Start **Deploy AWS (EKS) Cluster** (`deploy-aws-cluster.yaml`) with the access key filled in, and follow the run |
 
 They only **create or delete the cluster**. Deploying the app is a separate step.
 
@@ -600,17 +600,23 @@ The key and credential files are readable only by you (mode 600). Delete keys yo
 | `S3 bucket … belongs to another AWS account` | Set `AWS_STATE_BUCKET` in `.env.<profile>.aws` to another (globally unique) name |
 | `No Enabled subscription` / `no subscription` (Azure) | Finish the Azure sign-up until Portal → **Subscriptions** shows one **Active**, or set `AZURE_SUBSCRIPTION_ID` in `.env.<profile>.azure` |
 | `No account profile chosen` | `npm run use <profile>` (`npm run use` lists them) |
-| `Profile "x" has no AWS settings yet` (or GCP/DO/Azure) | `cp .env.aws.example .env.x.aws` |
+| `Profile "x" has no AWS settings yet` (or GCP / DIGITALOCEAN / AZURE) | `cp .env.aws.example .env.x.aws` (or `.env.gcp.example`, `.env.digitalocean.example`, `.env.azure.example`) |
 | Sign-in page shows the wrong account | `rm .auth/<profile>/<cloud>-user.json`, run again, sign in with the right account |
 | The roles check keeps waiting | Your account can't assign roles on the subscription. Ask an **Owner** to add the two roles to the app, then the test continues. |
 | A Google, GitHub or DigitalOcean page says you're signed out | Sign in in Chrome when the terminal says **ACTION NEEDED**, or run `npm run gcp:auth` / `npm run digitalocean:auth` / `npm run azure:auth` / `npm run aws:auth` |
 | `… not found - the signed-in GitHub account has no access` | Signed in with the wrong GitHub account. Run `GCP_CLUSTER=1 npm run gcp:auth` and use one with write access. |
 | No **Run workflow** button | The GitHub account needs **write** access to the repository |
-| `gcloud: not used - signed in as …, which cannot access project …` | Only a note: the checks are then done in the Console |
+| `… not found` for `deploy-<cloud>-cluster.yaml` | The per-cloud workflows aren't on GitHub yet: push `.github/workflows/deploy-<cloud>-cluster.yaml` to the default branch |
+| Azure `401 RequestDisallowedByAzure` | Azure requires **multi-factor authentication** for changes. Turn on MFA for that account, then `rm .auth/<profile>/azure-user.json`, `PROFILE=<profile> npm run azure:auth` (sign in with MFA) and run again |
+| AWS credentials destroy refuses: EKS cluster still exists | Intended: run `npm run aws:cluster:destroy` first (the pipeline needs the key to delete the cluster) |
+| `gcloud: not used - signed in as …, which cannot read the IAM policy of project …` | Only a note: your local `gcloud` is signed in as an account without access to this project, so the checks are done in the Console instead. To use gcloud too: `gcloud auth login` with an account that can read the project's IAM policy |
+| GCP stops on **Action required: Update your Essential Contacts** | Handled: the test clicks **Remind me later** and goes on (nothing is saved). To stop the pop-up for good, add a contact under **IAM & Admin → Essential Contacts** in that project |
 | `… already has 10 keys` | Delete old keys on the account's **Keys** tab, or run with `GCP_NEW_KEY=true` after deleting |
 | Key creation blocked by `iam.disableServiceAccountKeyCreation` | An org admin has to allow key creation for the project |
 | The test stops at a Console or GitHub page that looks different | Open the report (`npm run report`) for the screenshot. Selectors are in `lib/gcp-console.ts`, `lib/github.ts`, `lib/digitalocean.ts`, `lib/azure.ts` and `lib/aws.ts`. |
 | The pipeline run itself fails | Open the run URL printed in the terminal; the failed step shows the reason |
+| Pipeline `terraform init` fails with a registry timeout or `502` | A temporary Terraform registry problem. The pipelines already try `init` up to 4 times (30, 60, 90 s apart); if every try fails, run the command again a few minutes later |
+| DigitalOcean apply: `insufficient capacity` | Handled by the pipeline: it tries the next region (`nyc1 tor1 sfo3 ams3 fra1 lon1 blr1 sgp1 syd1`). Set `DIGITALOCEAN_REGION` to pick the first one |
 | A slow Console page times out | Increase `GCP_PAGE_LOAD_TIMEOUT_SEC` (for example `300`) |
 
 ## 14. Project layout

@@ -9,6 +9,11 @@ This directory contains Terraform and automation scripts to provision the founda
 
 ## Provisioning Options
 
+### Option 0: Playwright (no CLI, no admin secret)
+From `e2e/` (after `npm run use <profile>`): `npm run azure:credentials` signs in to the Azure Portal as you and creates the app registration (default name `crack-detection-aks-sp`), a client secret, the two roles and the state storage, then saves them to `e2e/output/<profile>/azure-credentials.json`. `npm run azure:credentials:destroy` removes the roles and the app again (the state storage is kept). See [e2e/README.md](../e2e/README.md).
+
+---
+
 ### Option 1: GitHub Actions Workflow (Recommended)
 1. Go to **Actions** → **Setup Azure Service Principal & Backend**.
 2. Provide your `azure_subscription_id` and initial login credentials (or configure repository secrets `AZURE_SUBSCRIPTION_ID`, `AZURE_CLIENT_ID`, etc.).

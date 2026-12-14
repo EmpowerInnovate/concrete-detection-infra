@@ -15,7 +15,7 @@ For a detailed visual mapping of the IAM role hierarchy and architecture for GCP
 | Cloud Provider | Cluster Type | Terraform Directory | Phase 1 Setup | Backend State |
 | :--- | :--- | :--- | :--- | :--- |
 | **Google Cloud (GCP)** | GKE | [`gcp-cluster/`](gcp-cluster/) | [`setup-gcp-service-account.yaml`](.github/workflows/setup-gcp-service-account.yaml) | Google Cloud Storage (GCS) |
-| **DigitalOcean** | DOKS | [`digitalocean-cluster/`](digitalocean-cluster/) | DO API Tokens & Spaces | DigitalOcean Spaces (S3 compatible) |
+| **DigitalOcean** | DOKS | [`digitalocean-cluster/`](digitalocean-cluster/) | API token & Spaces key (control panel, no setup workflow) | DigitalOcean Spaces (S3 compatible) |
 | **Microsoft Azure** | AKS | [`azure-cluster/`](azure-cluster/) | [`setup-azure-service-principal.yaml`](.github/workflows/setup-azure-service-principal.yaml) | Azure Blob Storage (`azurerm`) |
 | **Amazon Web Services** | EKS | [`aws-cluster/`](aws-cluster/) | [`setup-aws-iam-user.yaml`](.github/workflows/setup-aws-iam-user.yaml) | Amazon S3 + DynamoDB lock (`s3`) |
 
@@ -26,11 +26,11 @@ For a detailed visual mapping of the IAM role hierarchy and architecture for GCP
 ### For GCP:
 1. A **GCP Project** created (e.g., `concrete-detection-8`).
 2. *(Manual path only - not needed with `cd e2e && npm run gcp:all`)* A **Main Admin Service Account** key with required admin roles (`Owner`, `Project IAM Admin`, `Service Account Admin`, `Service Account Key Admin`, `Service Usage Admin`).
-3. A **GCS Bucket** manually created to hold Terraform state files (default name: `crack-detection-terraform`).
+3. A **GCS Bucket** to hold Terraform state files. The manual path uses `crack-detection-terraform` (or `crack-detection-terraform-1`); `npm run gcp:credentials` creates `<project id>-terraform-state` if missing (or the name in `GCP_BACKEND_BUCKET`).
 
 ### For DigitalOcean:
 1. A **DigitalOcean Personal Access Token** with read/write access.
-2. DigitalOcean **Spaces Access Key** and **Secret Key** for Terraform backend state.
+2. DigitalOcean **Spaces Access Key** and **Secret Key** for Terraform backend state. The pipeline finds (or creates) a `terraform-crack-detection*` Spaces bucket with that key.
 
 ### For Azure (AKS):
 1. An active **Azure Subscription**.
@@ -75,6 +75,9 @@ Deploying the infrastructure is done in two phases using Gitea / GitHub Actions 
    ```
 
 #### Option B: Microsoft Azure
+
+> **Automated:** `cd e2e && npm run azure:credentials` creates the service principal, secret, roles and state storage in the Azure Portal (`npm run azure:all` also creates the cluster).
+
 1. Navigate to the **Actions** tab.
 2. Select the **`Setup Azure Service Principal & Backend`** workflow.
 3. Click **Run workflow** and fill in the parameters:
@@ -89,6 +92,9 @@ Deploying the infrastructure is done in two phases using Gitea / GitHub Actions 
 *(Alternative: You can also bootstrap Azure locally in 30 seconds using [`azure-service-principal/bootstrap-azure.sh`](azure-service-principal/bootstrap-azure.sh).)*
 
 #### Option C: Amazon Web Services (AWS)
+
+> **Automated:** `cd e2e && npm run aws:credentials` creates the deployer IAM user, its policies, an access key, the S3 state bucket and the lock table (`npm run aws:all` also creates the cluster).
+
 1. Navigate to the **Actions** tab.
 2. Select the **`Setup AWS IAM User & Backend`** workflow.
 3. Click **Run workflow** and fill in the parameters:
@@ -103,6 +109,15 @@ Deploying the infrastructure is done in two phases using Gitea / GitHub Actions 
 6. Keep the default lock table name `crack-detection-tflock` — the deploy workflow always uses that name.
 
 *(Alternative: bootstrap AWS locally — including the access key — using [`aws-iam-user/bootstrap-aws.sh`](aws-iam-user/bootstrap-aws.sh).)*
+
+#### Option D: DigitalOcean
+
+> **Automated:** `cd e2e && npm run digitalocean:credentials` creates the API token and the Spaces key in the control panel (`npm run digitalocean:all` also creates the cluster).
+
+There is no setup workflow for DigitalOcean. In the [control panel](https://cloud.digitalocean.com/):
+1. **API → Tokens → Generate New Token** with read and write scope. Keep the token for Phase 2 (`do_token`).
+2. **Spaces Object Storage → Access Keys → Create Access Key** with full access. Keep the access key and secret for Phase 2 (`do_access_key`, `do_secret_key`).
+3. Nothing else: the deploy workflow finds a `terraform-crack-detection*` bucket the key can see, or creates one.
 
 ---
 
@@ -125,33 +140,35 @@ Each cloud has its own workflow. Each cluster receives an isolated backend state
 
 #### Cloud-specific inputs (each workflow shows only its own):
 * **For GCP**:
+  * `gcp_account_name` / `gcp_custom_account_name`: account label for the logs (`custom` = use the custom name)
   * `gcp_project_id`: Target GCP Project ID
-  * `gcp_backend_bucket`: GCS bucket for backend state
-  * `gcp_sa_key_base64`: Base64 encoded JSON key from Phase 1
+  * `gcp_sa_key_base64`: Base64 encoded JSON key from Phase 1 (blank = repository secret)
+  * `gcp_backend_bucket` / `gcp_custom_backend_bucket`: GCS bucket for backend state (`custom` = use the custom name)
   * `gcp_cluster_zone`: e.g. `us-central1-a`
 * **For DigitalOcean**:
   * `do_token`: DigitalOcean API Token
   * `do_access_key`: Spaces access key
   * `do_secret_key`: Spaces secret key
-  * `do_cluster_region`: e.g. `nyc3`
+  * `do_cluster_region`: default `nyc1`. If DigitalOcean has no capacity there, the workflow tries other regions (`nyc1 tor1 sfo3 ams3 fra1 lon1 blr1 sgp1 syd1`)
 * **For Azure**:
   * `azure_subscription_id`: Azure Subscription ID
   * `azure_tenant_id`: Azure Tenant ID
   * `azure_client_id`: Service Principal Application (Client) ID
   * `azure_client_secret`: Service Principal Secret / Password
+  * `azure_resource_group`: Resource group for AKS (blank = `<cluster_name>-rg`, created if missing)
   * `azure_storage_account`: Storage Account name for backend state
   * `azure_location`: Azure region (e.g. `eastus`)
-  * `azure_node_size`: Node VM size (default: `Standard_D2s_v3`)
 * **For AWS**:
   * `aws_access_key_id`: Deployer IAM user Access Key ID from Phase 1
   * `aws_secret_access_key`: Deployer IAM user Secret Access Key
   * `aws_region`: AWS region (e.g. `us-east-1`)
-  * `aws_state_bucket`: S3 bucket for backend state
+  * `aws_state_bucket`: S3 bucket for backend state (default `crack-detection-tfstate`; the lock table is always `crack-detection-tflock`)
 
 4. Click **Run Workflow**.
 
 This will automatically:
-* Provision the Kubernetes Cluster with autoscaling node pools using isolated backend state.
+* Provision the Kubernetes Cluster with autoscaling node pools using isolated backend state (`gke/<cluster_name>`, `DO-cluster/<cluster_name>.tfstate`, `aks/<cluster_name>.tfstate`, `eks/<cluster_name>.tfstate`).
+* Retry `terraform init` up to 4 times when the Terraform registry times out or answers 502/503.
 * Configure networking, identities, and cluster credentials.
 * Output the cluster connect command for `kubectl`.
 
@@ -193,7 +210,10 @@ kubectl get nodes
 ### 1. Verification of Input Token Preview
 During workflow execution, the `Verify Input Token` / preview steps print a spaced preview of the provided base64 keys/secrets to the execution logs (e.g., `e w o g I C J 0 e X B l I j o`). Use this preview to confirm that your pasted token is intact without exposing full credentials.
 
-### 2. Managed Certificate Status: `FailedNotVisible` (GCP)
+### 2. `terraform init` fails with a registry timeout or `502`
+A temporary problem at `registry.terraform.io`. Every deploy workflow already retries `init` up to 4 times (30, 60, 90 s apart). If all tries fail, run the workflow again a few minutes later.
+
+### 3. Managed Certificate Status: `FailedNotVisible` (GCP)
 If your managed SSL certificate shows `FailedNotVisible` and the app is not loading:
 1. Get your ingress external IP address:
    ```bash

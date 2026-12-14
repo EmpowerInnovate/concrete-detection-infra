@@ -2,6 +2,8 @@
 
 This project provides a complete setup for provisioning infrastructure on **Google Cloud Platform (GCP)** using **Terraform** and **GitHub Actions**. It includes steps to create a service account, enable required APIs, and deploy a Kubernetes cluster for the Crack Detection application.
 
+> **This is the original, fully manual path** (admin service account + Setup GCP Service Account pipeline). The current way needs only **one** cluster service account and no admin account: `cd e2e && npm run gcp:all` does steps 2–7 in the GCP Console and GitHub for you. See [e2e/README.md](e2e/README.md) and [service_account_architecture_diagram.md](service_account_architecture_diagram.md).
+
 ---
 
 ## 🛠️ Prerequisites
@@ -118,7 +120,7 @@ Now follow same [step 3](https://github.com/EmpowerInnovate/HelmCrackDetetion/bl
 
 📷 **Screenshot:** Show Terraform provisioning logs from GitHub Actions and GKE dashboard.
 
-The GitHub Action will now run Terraform code to:
+Run **Actions → Deploy GCP (GKE) Cluster** ([`deploy-gcp-cluster.yaml`](.github/workflows/deploy-gcp-cluster.yaml)) → **Run workflow** with `action` = `apply`, your project ID, zone, state bucket and the base64 key of the app-specific service account. It will run Terraform code to:
 
 - Provision a **GKE Cluster**
 - Configure node pools
